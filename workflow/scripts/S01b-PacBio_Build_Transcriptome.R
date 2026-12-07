@@ -14,15 +14,18 @@
 ## Copyright (c) Guillermo Rocamora Pérez, 2026
 ## Email: guillermorocamora@gmail.com
 ##
-## Latest Version: v1.1 (2026-11-12)
+## Latest Version: v1.2 (2026-12-03)
 ##
 ## _________________________________________________
 ##
 ## Notes:
-##    - Only for PacBio HiFi samples (pb* merge presets).
+##    - Only for PacBio samples (pb* merge presets), bulk or single-cell.
+##    - With min_cells > 0, the cells of each transcript are counted from the
+##      read names of the flnc_sc samples (<sample>|<cell>|<molecule>).
 ##    - Developed with the assistance of Claude Code (Opus 5.5).
 ##
 ## Changelog:
+##    - v1.2 (2026-12-03): Cell support filter for single-cell samples (min_cells).
 ##    - v1.1 (2026-11-12): Per-sample read counts from the collapse read_stat.
 ##    - v1.0 (2026-11-11): Initial version.
 ## _________________________________________________
@@ -66,6 +69,7 @@ if (interactive()) {
       min_tpm = 1.0,
       min_sample_reads = 2,
       min_sample_cnt = 2,
+      min_cells = 0,
       end_match_bp = 50
     ),
     wildcards = list(
@@ -105,9 +109,10 @@ use_reference <- as.logical(params$use_reference)
 min_tpm <- as.numeric(params$min_tpm)
 min_sample_reads <- as.integer(params$min_sample_reads)
 min_sample_cnt <- as.integer(params$min_sample_cnt)
+min_cells <- as.integer(params$min_cells)
 end_match_bp <- as.numeric(params$end_match_bp)
 
-tx_cols <- c("gene_name", "ref_transcript_id", "ref_gene_id", "pb_sample_cnt", "pb_read_cnt",
+tx_cols <- c("gene_name", "ref_transcript_id", "ref_gene_id", "pb_sample_cnt", "pb_read_cnt", "pb_cell_cnt",
              "PIGEON_CATEGORY", "PIGEON_SUBCATEGORY", "diff_to_tss", "diff_to_tes", "merge_transcript_id")
 line_end_col <- "pb_origin"
 
@@ -172,6 +177,17 @@ flnc_count <- read_stat %>%
   tidyr::pivot_wider(names_from = sample, values_from = n, values_fill = 0)
 samples <- setdiff(colnames(flnc_count), "merge_transcript_id")
 
+### Cells of each collapsed transcript. Without min_cells, the table is empty and pb_cell_cnt is NA
+tx_cells <- tibble::tibble(merge_transcript_id = character(), cell = character())
+if (min_cells > 0) {
+  tx_cells <- read_stat %>%
+    dplyr::transmute(merge_transcript_id = pbid, cell = stringr::str_extract(id, "^[^|]+\\|[^|]+(?=\\|)")) %>%
+    dplyr::distinct()
+  if (anyNA(tx_cells$cell)) {
+    stop("min_cells needs the cell of every read: use it only with flnc_sc samples")
+  }
+}
+
 ### Library size of each sample: its full-length reads over every collapsed transcript
 lib_size <- colSums(flnc_count[samples])
 message(sprintf("Full-length reads per sample: %s", paste(sprintf("%s %d", samples, lib_size), collapse = ", ")))
@@ -194,7 +210,8 @@ support <- flnc_count %>%
   dplyr::mutate(
     pb_sample_cnt = countSupport(flnc_count, lib_size),
     pb_read_cnt = rowSums(dplyr::across(dplyr::all_of(samples)))
-  )
+  ) %>%
+  dplyr::left_join(dplyr::count(tx_cells, merge_transcript_id, name = "pb_cell_cnt"), by = "merge_transcript_id")
 
 ### Locus of each collapsed transcript
 collapse_genes <- collapse_gr[collapse_gr$type == "transcript"] %>%
@@ -218,7 +235,7 @@ collapsed_tx <- classification %>%
   ) %>%
   dplyr::left_join(ref_tx, by = "ref_transcript_id") %>%
   dplyr::left_join(collapse_genes, by = "merge_transcript_id") %>%
-  dplyr::left_join(support %>% dplyr::select(merge_transcript_id, pb_sample_cnt, pb_read_cnt), by = "merge_transcript_id") %>%
+  dplyr::left_join(support %>% dplyr::select(merge_transcript_id, pb_sample_cnt, pb_read_cnt, pb_cell_cnt), by = "merge_transcript_id") %>%
   dplyr::mutate(
     fsm = !is.na(ref_gene_id),
     same_ends = abs(diff_to_tss) <= end_match_bp & abs(diff_to_tes) <= end_match_bp,
@@ -234,22 +251,29 @@ collapsed_tx <- classification %>%
 message(sprintf("Collapsed transcripts: %d (%s)", nrow(collapsed_tx), countOrigin(collapsed_tx)))
 
 #----------------------------------------------------------------------------- #
-## 2.3 Sample filter ----
+## 2.3 Sample and cell filter ----
 collapsed_tx <- collapsed_tx %>%
-  dplyr::filter(pb_origin == "reference" | pb_sample_cnt >= min_sample_cnt)
+  dplyr::filter(pb_origin == "reference" | (pb_sample_cnt >= min_sample_cnt & (min_cells == 0 | pb_cell_cnt >= min_cells)))
 
-message(sprintf("Kept after the sample filter (reference, or FL-TPM >= %s with >= %d reads in >= %d samples): %d (%s)",
-                min_tpm, min_sample_reads, min_sample_cnt, nrow(collapsed_tx), countOrigin(collapsed_tx)))
+message(sprintf("Kept after the filter (reference, or FL-TPM >= %s with >= %d reads in >= %d samples, and >= %d cells): %d (%s)",
+                min_tpm, min_sample_reads, min_sample_cnt, min_cells, nrow(collapsed_tx), countOrigin(collapsed_tx)))
 
 ############################################################################## #
 # ---- 3. Build the transcriptome ----
 
 #----------------------------------------------------------------------------- #
 ## 3.1 Reference transcripts ----
-### Samples and reads over every collapsed transcript that matches the reference transcript
-ref_support <- collapsed_tx %>%
+### Samples, reads and cells over every collapsed transcript that matches the reference transcript
+ref_ids <- collapsed_tx %>%
   dplyr::filter(pb_origin == "reference") %>%
-  dplyr::select(merge_transcript_id, transcript_id = ref_transcript_id) %>%
+  dplyr::select(merge_transcript_id, transcript_id = ref_transcript_id)
+
+ref_cells <- ref_ids %>%
+  dplyr::inner_join(tx_cells, by = "merge_transcript_id") %>%
+  dplyr::distinct(transcript_id, cell) %>%
+  dplyr::count(transcript_id, name = "pb_cell_cnt")
+
+ref_support <- ref_ids %>%
   dplyr::inner_join(flnc_count, by = "merge_transcript_id") %>%
   dplyr::group_by(transcript_id) %>%
   dplyr::summarise(
@@ -263,16 +287,18 @@ ref_support <- ref_support %>%
     pb_sample_cnt = countSupport(ref_support, lib_size),
     pb_read_cnt = rowSums(dplyr::across(dplyr::all_of(samples)))
   ) %>%
-  dplyr::select(transcript_id, pb_sample_cnt, pb_read_cnt, merge_transcript_id)
+  dplyr::left_join(ref_cells, by = "transcript_id") %>%
+  dplyr::select(transcript_id, pb_sample_cnt, pb_read_cnt, pb_cell_cnt, merge_transcript_id)
 
-### With use_reference, every reference transcript; otherwise only the observed ones
+### With use_reference, every reference transcript, otherwise only the observed ones
 ref_meta <- ref_tx %>%
   dplyr::filter(use_reference | ref_transcript_id %in% ref_support$transcript_id) %>%
   dplyr::transmute(transcript_id = ref_transcript_id, gene_name, ref_transcript_id, ref_gene_id, pb_origin = "reference") %>%
   dplyr::left_join(ref_support, by = "transcript_id") %>%
   dplyr::mutate(
     pb_sample_cnt = dplyr::coalesce(pb_sample_cnt, 0),
-    pb_read_cnt = dplyr::coalesce(pb_read_cnt, 0)
+    pb_read_cnt = dplyr::coalesce(pb_read_cnt, 0),
+    pb_cell_cnt = if (min_cells > 0) dplyr::coalesce(pb_cell_cnt, 0L) else pb_cell_cnt
   )
 
 message(sprintf("Reference transcripts: %d (%d observed in the samples)", nrow(ref_meta), sum(ref_meta$pb_sample_cnt > 0)))

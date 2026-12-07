@@ -16,14 +16,24 @@ def get_input_hifi_bam(wildcards):
     return sample["path"]
 
 def get_flnc_reads(wildcards):
-    """Full-length reads of a sample: made by pacbio_refine (hifi_bam) or given in the sample sheet (flnc)"""
+    """Full-length reads of a sample: made by pacbio_refine (hifi_bam), given in the sample sheet (flnc)
+    or deduplicated single-cell molecules with new names (flnc_sc)"""
     sample = get_input_sample(wildcards)
 
     if sample["file_type"] == "hifi_bam":
         return rules.pacbio_refine.output.bam
+    if sample["file_type"] == "flnc_sc":
+        return rules.pacbio_rename_sc_reads.output.bam
     if sample["file_type"] == "flnc":
         return sample["path"]
     raise ValueError(f"{wildcards.sample} is a '{sample['file_type']}' input, so it has no PacBio alignment")
+
+def get_input_sc_bam(wildcards):
+    sample = get_input_sample(wildcards)
+
+    if sample["file_type"] != "flnc_sc":
+        raise ValueError(f"{wildcards.sample} is a '{sample['file_type']}' input, so its reads are not renamed")
+    return sample["path"]
 
 def get_lima_pair(primers: str) -> str:
     """Name of the primer pair in lima's output file: <5' primer>--<3' primer>."""
@@ -96,6 +106,18 @@ rule pacbio_refine:
     threads: 16
     conda: "../envs/isoseq.yaml"
     shell: "isoseq refine {params.flags} -j {threads} {input.bam} {input.primers} {output.bam} > {log} 2>&1"
+
+rule pacbio_rename_sc_reads:
+    message: """--- Adding the sample and cell to the read names - {wildcards.sample} ----"""
+    input:
+        bam = get_input_sc_bam
+    output:
+        bam = temp(step01.path("PacBio/FLNC_sc/{sample}.flnc_sc.bam"))
+    log: step01.logs("PacBio/FLNC_sc/{sample}.log")
+    benchmark: step01.benchmark("PacBio/FLNC_sc/{sample}.tsv")
+    threads: 4
+    conda: "../envs/pysam.yaml"
+    script: "../scripts/S01a-PacBio_Rename_SC_Reads.py"
 
 rule pbmm2_index:
     message: """--- Indexing the genome for pbmm2 ----"""
@@ -237,6 +259,7 @@ rule pacbio_build_transcriptome:
         min_tpm = get_pb_setting("min_tpm", 1.0),
         min_sample_reads = get_pb_setting("min_sample_reads", 2),
         min_sample_cnt = get_pb_setting("min_sample_cnt", 2),
+        min_cells = get_pb_setting("min_cells", 0),
         end_match_bp = get_pb_setting("end_match_bp", 50),
     threads: 1
     conda: "../envs/r.yaml"
