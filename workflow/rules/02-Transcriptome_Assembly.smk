@@ -10,8 +10,12 @@ step02 = register_step(
     params={
         "stringtie_assembly_settings": build_tool_settings(config, "stringtie_assembly_settings", "stringtie_assembly_preset"),
         "merge_settings": build_tool_settings(config, "merge_settings"),
-        "gffcompare_settings": build_tool_settings(config, "gffcompare_settings", "gffcompare_preset"),
-        "isopedia_settings": build_tool_settings(config, "isopedia_settings", "isopedia_preset")
+        "gffcompare_settings": build_tool_settings(config, "gffcompare_settings", "gffcompare_preset")
+    },
+    extra_params={
+        "isopedia_settings": build_tool_settings(config, "isopedia_settings", "isopedia_preset"),
+        "isopedia_version": config.get("isopedia_version", "v1.7.3"),
+        "isopedia_index": config.get("isopedia_index") or config["isopedia_prebuilt_index"]["name"],
     }
 )
 
@@ -390,14 +394,15 @@ rule isopedia_summary:
         tsv = rules.isopedia_isoform.output.tsv
     output:
         samples = step02.path("isopedia/{dataset}.{group}.{merge_method}.isopedia.samples.tsv"),
-        transcripts = step02.path("isopedia/{dataset}.{group}.{merge_method}.isopedia.transcripts.tsv"),
-        groups = step02.path("isopedia/{dataset}.{group}.{merge_method}.isopedia.groups.tsv")
+        transcripts = step02.path("isopedia/{dataset}.{group}.{merge_method}.isopedia.transcripts.tsv")
     log: step02.logs("isopedia/{dataset}.{group}.{merge_method}.isopedia_summary.log")
     benchmark: step02.benchmark("isopedia/{dataset}.{group}.{merge_method}.isopedia_summary.tsv")
     params:
         min_read = isopedia_settings["min_read"],
-        group_by = isopedia_settings.get("group_by", "tissue")
+        min_samples = isopedia_settings["min_samples"]
     threads: 8
+    resources: 
+        mem_mb = 32000
     conda: "../envs/r.yaml"
     script: "../scripts/S02c-Isopedia_Summary.R"
 

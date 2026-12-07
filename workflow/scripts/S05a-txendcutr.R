@@ -139,6 +139,7 @@ utrTxome <- function(txdb, txEnd, overlapFile){
     format(length(grl), big.mark = ","), format(length(txs), big.mark = ","), txEnd))
 
   ### Identical UTRs of the same gene, as txendcutr::truncateTxome
+  grl <- grl[order(names(grl), decreasing = TRUE, method = "radix")]
   hits <- as.data.frame(findOverlaps(grl, type = "equal", drop.self = TRUE, drop.redundant = TRUE))
   hits$queryTx <- names(grl)[hits$queryHits]
   hits$subjectTx <- names(grl)[hits$subjectHits]

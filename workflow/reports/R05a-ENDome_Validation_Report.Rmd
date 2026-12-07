@@ -1,0 +1,2402 @@
+---
+title: ENDome Validation
+subtitle: From the assembled transcriptome to the ENDome
+author:
+- name: "Guillermo Rocamora Pérez"
+  affiliation: UCL / Cambridge - Version 1.2
+date: "`r format(Sys.time(), '%d %B %Y')`"
+output:
+  bookdown::html_document2:
+    figure_caption: yes
+    code_folding: hide
+    theme: paper
+    highlight: pygments
+    df_print: paged
+    toc: true
+    toc_depth: 3
+    toc_float: true
+    number_sections: true
+always_allow_html: true
+link-citations: true
+notes-after-punctuation: false
+csl: https://raw.githubusercontent.com/citation-style-language/styles/master/dependent/jhep-reports.csl
+editor_options:
+  chunk_output_type: console
+---
+
+```{r setup, echo = FALSE, message = FALSE, warning = FALSE}
+shhh <- suppressPackageStartupMessages
+
+shhh({
+  library(fs)
+  library(conflicted)
+  library(tidyverse)
+  library(rtracklayer)
+})
+
+options(readr.show_progress = FALSE)
+options(readr.show_col_types = FALSE)
+
+## UTF-8 for the figures. Under a C locale, the PNG device prints symbols such as "≤" as "..."
+invisible(Sys.setlocale("LC_CTYPE", "C.UTF-8"))
+
+conflicted::conflict_prefer_all("dplyr", quiet = TRUE)
+conflicted::conflict_prefer_all("tidyr", quiet = TRUE)
+
+knitr::opts_chunk$set(echo = TRUE, warning = FALSE, message = FALSE,
+                      out.width = "100%", fig.align = "center", dpi = 150,
+                      fig.height = 5.5, fig.width = 9.5)
+options(knitr.graphics.error = FALSE)
+```
+
+```{r setup-theme, echo = F, results = "asis"}
+## Custom sciRmdTheme with increased width.
+## Please ask guillermorocamora@gmail.com for more details.
+## Download from devtools::install_github("https://github.com/guillermo1996/grpSciRmdTheme")
+if(require(grpSciRmdTheme)){
+  theme_html <- grpSciRmdTheme::set.theme(
+    theme = "default",
+    color = NULL,
+    header.sticky = FALSE,
+    list.group.icon = "arrow",
+    font.family = "Arial",
+    font.color = "black",
+    header.color = "darkblue",
+    figure.perc = 100
+  )
+  ## The theme forces the DT header to 100% width, which misaligns it with scrollX = TRUE
+  htmltools::HTML(gsub("\\.dataTables_scrollHeadInner( table)?\\s*\\{[^}]*\\}", "", theme_html))
+}
+
+## A bug in recent versions of KableExtra requires to load the HTML classes in
+## some circumstances.
+kableExtra::html_dependency_lightable()
+
+## Custom styles for the output html
+cat('
+<style type="text/css">
+table { caption-side: bottom }
+
+.dataTables_wrapper caption {
+  caption-side: bottom;
+  text-align: left;
+  font-size: 0.85em;
+  color: #666;
+}
+
+</style>')
+
+## Adjust the DataTables columns when their tab is shown
+cat('
+<script>
+$(document).on("shown.bs.tab", "a[data-toggle=\'tab\']", function () {
+  if ($.fn.dataTable) $($.fn.dataTable.tables(true)).DataTable().columns.adjust();
+});
+</script>')
+```
+
+```{r snakemake-preamble, echo = FALSE}
+# Define Snakemake interactive parameters ----
+if(!exists("snakemake")){
+  library(methods)
+  Snakemake <- setClass(
+    "Snakemake",
+    slots = c(
+      input = 'list',
+      output = 'list',
+      params = 'list',
+      wildcards = 'list',
+      log = 'list',
+      threads = 'numeric',
+      scriptdir = 'character')
+  )
+
+  ## Transcriptome and ENDomes to render
+  repo_dir <- "~/RytenLab-Research/40-ENDome_generation"
+  res_dir <- file.path(repo_dir, "results/Wood")
+  prefix <- "Wood.control.iso_ref"
+  orf_filters <- c("pc_ref", "pc_any")
+  endomes <- c("pc_ref.w500.3p", "pc_ref.w300.5p", "pc_ref.w500.5p",
+               "pc_any.w500.3p", "pc_any.w300.5p", "pc_any.w500.5p")
+
+  presets <- yaml::yaml.load(readr::read_file(file.path(repo_dir, "config/presets.yaml")))
+
+  ## Input GTF of the assembly merge, as get_filter_input() in 02-Transcriptome_Assembly.smk
+  merge_method <- sub("^.*\\.", "", prefix)
+  if(startsWith(merge_method, "st")){
+    input_gtf <- file.path(res_dir, "02-Transcriptome_Assembly/gffcompare", 
+                           paste0(prefix, ".gffcompare.annotated.gtf"))
+  }else if(startsWith(merge_method, "iso")){
+    input_gtf <- file.path(res_dir, "02-Transcriptome_Assembly/isomatch_classify", 
+                           paste0(prefix, ".fixed.gtf"))
+  }else{
+    stop("Set the input GTF of the ", merge_method, " merge method by hand", call. = FALSE)
+  }
+
+  snakemake <- Snakemake(
+    input = list(
+      input_gtf = input_gtf,
+      assembly_gtf = file.path(
+        res_dir, "02-Transcriptome_Assembly/transcriptome_assembly", 
+        paste0(prefix, ".annotated.clean.gtf")),
+      ref_gtf = "/home/MinaRyten/Guillermo/Resources/GENCODE/gencode.v48.annotation.gtf",
+      pigeon_classification = file.path(
+        res_dir, "03-Artifact_Removal/Classify_Filter", 
+        paste0(prefix, ".pigeon_classification.txt")),
+      pigeon_kept = file.path(
+        res_dir, "03-Artifact_Removal/Classify_Filter", 
+        paste0(prefix, ".pigeon_classification.filtered_lite_classification.txt")),
+      isoform_summary = file.path(
+        res_dir, "04-ORF_Identification/ORF_Category", 
+        paste0(prefix, ".isoform_summary.tsv")),
+      orf_filter_gtf = file.path(
+        res_dir, "04-ORF_Identification/ORF_Filtration",
+        paste0(prefix, ".", orf_filters, ".orf_filter.gtf")),
+      merge_table = file.path(
+        res_dir, "05-Truncation/txendcutr", 
+        paste0(prefix, ".", endomes, ".txendcutr.merge.tsv")),
+      overlap_table = file.path(
+        res_dir, "05-Truncation/txendcutr", 
+        paste0(prefix, ".", endomes, ".txendcutr.overlaps.tsv")),
+      endome_gtf = file.path(
+        res_dir, "05-Truncation/txendcutr", 
+        paste0(prefix, ".", endomes, ".txendcutr.gtf")),
+      tss_evidence = file.path(repo_dir, "tools/isomatch-v0.6.0-guides/human.grch38.tss.bed"),
+      tes_evidence = file.path(repo_dir, "tools/isomatch-v0.6.0-guides/human.grch38.tes.bed"),
+      isopedia_transcripts = file.path(
+        res_dir, "02-Transcriptome_Assembly/isopedia", 
+        paste0(prefix, ".isopedia.transcripts.tsv")),
+      isopedia_samples = file.path(res_dir, "02-Transcriptome_Assembly/isopedia", paste0(prefix, ".isopedia.samples.tsv"))
+    ),
+    output = list(
+      html = file.path(res_dir, "05-Truncation/reports", paste0(prefix, ".validation_report.html"))
+    ),
+    params = list(
+      merge_method = merge_method,
+      merge_settings = presets$merge_settings[[merge_method]],
+      end_tolerance = 50,
+      skip_pigeon_filter = FALSE,
+      orf_filter_settings = presets$orf_filter_settings,
+      isopedia_settings = presets$isopedia_settings$default,
+      isopedia_version = "v1.7.3",
+      isopedia_index = "tools/isopedia_index_hs_v1.0"
+    ),
+    wildcards = list(
+      dataset = "Wood",
+      prefix = prefix
+    ),
+    threads = 4,
+    scriptdir = file.path(repo_dir, "workflow/reports")
+  )
+}
+```
+
+```{r helper-library, echo = F}
+## Shared report helpers
+lib_dir <- path.expand(file.path(snakemake@scriptdir, "../lib"))
+if(!dir.exists(lib_dir)) lib_dir <- path.expand(file.path(snakemake@scriptdir, "lib"))
+source(file.path(lib_dir, "Phf-Reports.R"))
+source(file.path(lib_dir, "hf-notebooks.R"))
+```
+
+# Introduction
+
+This report aims to validate the ENDomes built from one transcriptome, to answer what each step of the pipeline removes on the way from the assembly to the ENDome and to answer whether the transcripts and windows that end up in the ENDome are supported by independent data.
+
+## Motivation {-}
+
+To build each ENDome, a long chain of filters is applied from the assembled transcriptome. The first filter keeps only the transcripts on the standard chromosomes and with a defined strand. Then, Pigeon is employed to flag the likely artifacts, removing those that do not pass the default filters. Next, we keep the transcripts we are interested in based on their predicted coding probability and reference matching state. Lastly, we cut each of them down to a short window around one of its ends. Every step removes transcripts, but it is easy to lose track of what is being thrown away.
+
+This report follows the transcripts of **`r snakemake@wildcards$prefix`** step by step, from the GTF that comes out of the assembly merge to the ENDomes built from it. At every step, we aim to answer:
+
+1. **How many transcripts survive?**
+2. **What kind of transcripts are they?**
+3. **Why were the other transcripts removed?**
+4. **Are the transcripts seen in other long-read data?**
+5. **Are the ends that the ENDome measures supported by independent evidence?**
+6. **What can each window measure?**
+
+These checks are only a validation, since no transcript is removed for lack of support.
+
+## How to read this report {-}
+
+The report follows the order of the pipeline. Transcripts are tracked through five stages, each one a subset of the previous:
+
+| Stage | What it holds |
+|---|---|
+| **Input** | Every transcript of the assembly merge |
+| **02 - Assembly** | Transcripts on chromosomes 1-22, X and Y, with a defined strand |
+| **03 - Pigeon** | Transcripts kept by the pigeon artifact filter |
+| **04 - ORF filter** | Transcripts kept by each ORF filter preset |
+| **05 - ENDome** | Transcripts kept by the truncation of each ENDome. A transcript whose truncated structure is identical to another one's joins the bin of the transcript it is identical. |
+
+The first three stages are shared by every ENDome of this transcriptome, so the figures draw them once. From stage 04 on, things depend on the ORF filter, so those figures have one panel per ORF filter, with one row for its 04 stage and one per ENDome (truncation site and width). These are the ENDomes covered here:
+
+```{r endome-list, echo = FALSE}
+endomeTable(
+  endomeFromPath(
+    snakemake@input$merge_table, 
+    suffix = "txendcutr.merge.tsv")) %>%
+  dplyr::transmute(`ORF filter` = orf_filter_label, 
+                   Preset = as.character(orf_filter),
+                   `Truncation site` = txEnd_label, Width = width_label) %>%
+  renderTable(style = "md", caption = sprintf("ENDomes built from %s.", snakemake@wildcards$prefix))
+```
+
+The [Isopedia support](#isopedia-results) section looks at the transcripts of the assembly. The last sections look at the truncated windows instead of whole transcripts. The [Methods](#methods) that follow define the transcript sources used in every figure, and how the data are loaded and counted. They also define the [Isopedia](#isopedia-support) metrics and the analyses of the [truncated windows](#truncated-endomes).
+
+# Hidden Section {.unlisted .unnumbered .hidden-heading .tabset .breakB5}
+
+## Report settings {-}
+
+Settings of the figures and tables:
+
+```{r report-settings}
+params <- snakemake@params
+end_tolerance <- params$end_tolerance
+
+## Sources (relationship with the reference annotation)
+source_levels <- c("Reference", "Alt. 5' end", "Alt. 3' end", 
+                   "Alt. both ends", "ENST not in reference", "Novel")
+
+source_palette <- c("Reference" = "#2166ac",
+                    "Alt. 5' end" = "#762a83",
+                    "Alt. 3' end" = "#c2a5cf",
+                    "Alt. both ends" = "#9970ab",
+                    "ENST not in reference" = "#969696",
+                    "Novel" = "#d6604d")
+
+## Pigeon structural categories
+category_labels <- c("full-splice_match" = "FSM",
+                     "incomplete-splice_match" = "ISM",
+                     "novel_in_catalog" = "NIC",
+                     "novel_not_in_catalog" = "NNC",
+                     "genic" = "Genic genomic",
+                     "antisense" = "Antisense",
+                     "fusion" = "Fusion",
+                     "intergenic" = "Intergenic",
+                     "genic_intron" = "Genic intron",
+                     "moreJunctions" = "More junctions")
+
+category_palette <- c("FSM" = "#6BAED6",
+                      "ISM" = "#FC8D59",
+                      "NIC" = "#78C679",
+                      "NNC" = "#EE6A50",
+                      "Genic genomic" = "#969696",
+                      "Antisense" = "#66C2A4",
+                      "Fusion" = "goldenrod1",
+                      "Intergenic" = "darksalmon",
+                      "Genic intron" = "#41B6C4",
+                      "More junctions" = "#8C6BB1",
+                      "Other" = "#DDDDDD")
+
+## Labels of the ORF filter presets
+filter_labels <- default_filter_labels
+
+## Labels of the ORF filter criteria
+criterion_labels <- c("ref_isoform" = "Not in reference",
+                      "ref_gene_type" = "Reference gene biotype",
+                      "ref_tx_type" = "Reference transcript biotype",
+                      "orfannotate_type" = "ORFannotate class",
+                      "structural_category" = "Structural category")
+
+## Tabsets
+tab_style <- "breakB" # "break" (14px, bold) or "breakB" (12px, normal)
+max_tabs_per_row <- 6 # tabs wrap to a new row above this
+
+## Isopedia
+n_top_table <- 100 # Novel transcripts listed in the most supported table
+
+## Truncated ENDomes
+evidence_tolerance <- 50 # Largest distance (bp) of a window end to a refTSS peak or PolyASite cluster that supports it
+overlap_low <- 0.2 # Largest share of a window covered by the opposite ENDome that is a low overlap
+overlap_medium <- 0.7 # Largest share that is a medium overlap (above it, high, and full at 100%)
+
+content_palette <- c("UTR only, unspliced" = "#c6dbef",
+                     "UTR only, spliced" = "#6baed6",
+                     "Reaches the CDS, unspliced" = "#fdd0a2",
+                     "Reaches the CDS, spliced" = "#fd8d3c",
+                     "No ORF" = "#DDDDDD")
+
+strength_palette <- c("None" = "#f0f0f0",
+                      "Low" = "#c6dbef",
+                      "Medium" = "#6baed6",
+                      "High" = "#2171b5",
+                      "Full" = "#08306b")
+
+## Overlap strength with its limits, for the legends
+strength_labels <- c("None" = "None (= 0%)",
+                     "Low" = sprintf("Low (≤ %s)", fmtPct(overlap_low, 1)),
+                     "Medium" = sprintf("Medium (≤ %s)", fmtPct(overlap_medium, 1)),
+                     "High" = "High (< 100%)",
+                     "Full" = "Full (= 100%)")
+
+## What an overlapping window overlaps
+overlap_type_palette <- c("Own transcript" = "#A6A6A6",
+                          "Other isoforms, same gene" = "#2E7EBB",
+                          "Other genes" = "#E3801B")
+```
+
+## File paths {-}
+
+The following section defines the input and output paths of the report. The ENDomes are read from the names of the txendcutr merge tables (`<prefix>.<orf_filter>.w<width>.<txEnd>.txendcutr.merge.tsv`), and ordered by ORF filter, truncation site and width:
+
+```{r script-paths}
+# Snakemake inputs
+smk_inputs <- snakemake@input
+smk_outputs <- snakemake@output
+wc <- snakemake@wildcards
+
+## Root of the repository
+main_path <- fs::path_abs(fs::path_expand(file.path(snakemake@scriptdir, "..", "..")))
+rel_to_main <- \(p, base = main_path) relPath(p, base)
+
+## ENDomes, from the merge tables (endomeFromPath() and endomeTable() in Phf-Reports.R)
+endome_info <- endomeTable(endomeFromPath(smk_inputs$merge_table, suffix = "txendcutr.merge.tsv"), filter_labels)
+overlap_paths <- endomeFromPath(smk_inputs$overlap_table, suffix = "txendcutr.overlaps.tsv")[endome_info$endome]
+if(anyNA(overlap_paths)) stop("Missing overlap tables of: ", paste(endome_info$endome[is.na(overlap_paths)], collapse = ", "))
+endome_gtf_paths <- endomeFromPath(smk_inputs$endome_gtf, suffix = "txendcutr.gtf")[endome_info$endome]
+if(anyNA(endome_gtf_paths)) stop("Missing ENDome GTFs of: ", paste(endome_info$endome[is.na(endome_gtf_paths)], collapse = ", "))
+
+endomes <- endome_info$endome
+endome_labels <- stats::setNames(endome_info$label, endomes)
+
+orf_filters <- levels(endome_info$orf_filter)
+filter_tab_labels <- stats::setNames(filterLabel(orf_filters, filter_labels), orf_filters)
+
+## ORF filter GTFs, named by ORF filter (<prefix>.<orf_filter>.orf_filter.gtf)
+orf_filter_paths <- unlist(smk_inputs$orf_filter_gtf)
+names(orf_filter_paths) <- sub("^.*\\.([^.]+)\\.orf_filter\\.gtf$", "\\1", basename(orf_filter_paths))
+if(!all(orf_filters %in% names(orf_filter_paths))){
+  stop("Missing ORF filter GTFs of: ", 
+       paste(setdiff(orf_filters, names(orf_filter_paths)), collapse = ", "), call. = FALSE)
+}
+orf_filter_paths <- orf_filter_paths[orf_filters]
+
+## Pigeon: the removal reasons are written next to the classification by pigeon filter
+skip_pigeon_filter <- isTRUE(params$skip_pigeon_filter)
+pigeon_reasons_path <- sub("\\.txt$", ".filtered_lite_reasons.txt", smk_inputs$pigeon_classification)
+
+## Tab layout
+filter_tab_class <- tabClass(length(orf_filters), max_tabs_per_row, tab_style)
+```
+
+The table below lists the inputs of this render, relative to the main path (`r main_path`)
+
+```{r script-paths-table, echo = FALSE}
+input_files <- tibble::tribble(
+  ~Input, ~Path,
+  "Assembly merge (input)", smk_inputs$input_gtf,
+  "Assembly (02, clean)", smk_inputs$assembly_gtf,
+  "Reference annotation", smk_inputs$ref_gtf,
+  "Pigeon classification", smk_inputs$pigeon_classification,
+  "Pigeon kept (03)", if(skip_pigeon_filter) "(pigeon filter skipped)" else smk_inputs$pigeon_kept,
+  "Pigeon removal reasons", if(skip_pigeon_filter) "(pigeon filter skipped)" else pigeon_reasons_path,
+  "Isoform summary (04)", smk_inputs$isoform_summary,
+  "Isopedia transcripts (02)", smk_inputs$isopedia_transcripts,
+  "Isopedia index samples", smk_inputs$isopedia_samples,
+  "refTSS peaks (TSS evidence)", smk_inputs$tss_evidence,
+  "PolyASite clusters (TES evidence)", smk_inputs$tes_evidence
+) %>%
+  dplyr::bind_rows(tibble::tibble(Input = paste0("ORF filter: ", orf_filters), Path = unname(orf_filter_paths))) %>%
+  dplyr::bind_rows(tibble::tibble(Input = paste0("Merge table: ", endomes), Path = endome_info$path)) %>%
+  dplyr::bind_rows(tibble::tibble(Input = paste0("ENDome GTF: ", endomes), Path = unname(endome_gtf_paths))) %>%
+  dplyr::mutate(Path = dplyr::if_else(grepl("^\\(", Path), Path, paste0("./", rel_to_main(Path))))
+
+input_files %>%
+  renderTable(style = "md", caption = sprintf("Inputs of the validation report of %s.", wc$prefix))
+```
+
+## Pipeline parameters {-}
+
+These are the settings each step of the pipeline was run with.
+
+```{r parameter-table, echo = FALSE}
+parameter_tbl <- tibble::tribble(
+  ~Parameter, ~Value, ~Description,
+  "merge_method", params$merge_method, "Assembly merge preset (step 02)",
+  "skip_pigeon_filter", as.character(skip_pigeon_filter), "Whether the pigeon artifact filter was skipped (step 03)",
+  "orf_filter", paste(orf_filters, collapse = "<br>"), "ORF filter presets (step 04), detailed in the table below",
+  "txEnd", paste(unique(endome_info$txEnd_label), collapse = "<br>"), "Truncation sites (step 05)",
+  "width", paste(unique(endome_info$width_label), collapse = "<br>"), "Truncation widths (step 05)",
+  "end_tolerance", paste(end_tolerance, "bp"), "Largest distance to the reference ends that still counts as the same end (transcript sources)"
+)
+
+## Settings of the merge preset, right after it
+if(length(params$merge_settings) > 0){
+  parameter_tbl <- dplyr::bind_rows(
+    parameter_tbl[1, ],
+    tibble::tibble(
+      Parameter = paste0("&nbsp;&nbsp;", names(params$merge_settings)),
+      Value = vapply(params$merge_settings, fmtSetting, character(1)),
+      Description = paste("Setting of the", params$merge_method, "merge preset")
+    ),
+    parameter_tbl[-1, ]
+  )
+}
+
+parameter_tbl %>%
+  kableExtra::kable(caption = sprintf("Pipeline settings of %s and its ENDomes.", wc$prefix), format = "html", escape = FALSE) %>%
+  kableExtra::kable_styling(bootstrap_options = c("striped", "hover", "condensed", "bordered"),
+                            full_width = TRUE, position = "left") %>%
+  kableExtra::column_spec(1, bold = TRUE, width = "22%") %>%
+  kableExtra::column_spec(2, width = "28%") %>%
+  kableExtra::column_spec(3, width = "50%")
+```
+
+The following table spells out the ORF filter presets. A transcript is kept only if it passes every criterion of the preset, and `all` (or `none`, for the reference isoform status) means the criterion is not applied:
+
+```{r orf-filter-table, echo = FALSE}
+orf_filter_settings <- params$orf_filter_settings[orf_filters]
+
+tibble::tibble(orf_filter = orf_filters) %>%
+  dplyr::mutate(
+    Label = filterLabel(orf_filter, filter_labels),
+    `Ref. gene biotype` = vapply(orf_filter_settings, \(s) fmtSetting(s$valid_ref_gene_type), character(1)),
+    `Ref. transcript biotype` = vapply(orf_filter_settings, \(s) fmtSetting(s$valid_ref_tx_type), character(1)),
+    `ORFannotate class` = vapply(orf_filter_settings, \(s) fmtSetting(s$valid_orfannotate_type), character(1)),
+    `Structural category` = vapply(orf_filter_settings, \(s) fmtSetting(s$valid_structural_category), character(1)),
+    `Ref. isoform` = vapply(orf_filter_settings, \(s) fmtSetting(s$ref_isoform_filter), character(1))
+  ) %>%
+  dplyr::rename(`ORF filter` = orf_filter) %>%
+  renderTable(style = "md", caption = "Criteria of the ORF filter presets.")
+```
+
+## Helper functions {-}
+
+The shared report helpers are read from `Phf-Reports.R`. The helpers below are specific to this report:
+
+```{r helper-functions}
+# GTF
+#' Transcript rows of a GTF (plain or gzipped), with the chosen attributes as columns
+#'
+#' @param path GTF path
+#' @param attributes Attributes to extract, as columns of the same name
+readGtfTranscripts <- function(path, attributes = "transcript_id"){
+  ## The pipe below returns no rows, instead of an error, when the file is missing
+  if(!file.exists(path)) stop("GTF not found: ", path, call. = FALSE)
+  cmd <- sprintf("zcat -f %s | awk -F'\\t' '$3 == \"transcript\"'", shQuote(path.expand(path)))
+  gtf <- readr::read_tsv(pipe(cmd), col_names = c("seqname", "source", "feature", "start", "end", "score", "strand", "frame", "attribute"),
+                         col_types = "c-cii-c-c", quote = "", comment = "", na = character())
+  for(a in attributes){
+    gtf[[a]] <- stringr::str_match(gtf$attribute, sprintf('(?:^|; ?)%s "([^"]*)"', a))[, 2]
+  }
+  dplyr::select(gtf, -feature, -attribute)
+}
+
+# Sources
+#' Source of each transcript: reference, alternative ends of a reference transcript, ENST not in the reference or novel
+#'
+#' The reference id is the transcript id without the isomatch "_altN" suffix. A
+#' transcript whose reference id is in the reference annotation is a reference
+#' transcript (with its ends or alternative ones), whatever the annotation. The
+#' end differences are signed: positive when the transcript extends beyond the
+#' reference end, negative when it is shorter.
+#'
+#' @param tx Transcripts (transcript_id, strand, start, end)
+#' @param ref Reference transcripts (transcript_id, start, end)
+#' @param tolerance Largest difference (bp) that keeps the reference end
+classifySource <- function(tx, ref, tolerance = end_tolerance){
+  tx %>%
+    dplyr::mutate(ref_id = sub("_alt[0-9]+$", "", transcript_id)) %>%
+    dplyr::left_join(
+      ref %>% 
+        dplyr::select(ref_id = transcript_id, ref_start = start, ref_end = end), 
+      by = "ref_id") %>%
+    dplyr::mutate(
+      diff_5end = dplyr::if_else(strand == "-", end - ref_end, ref_start - start),
+      diff_3end = dplyr::if_else(strand == "-", ref_start - start, end - ref_end),
+      alt_5end = abs(diff_5end) > tolerance,
+      alt_3end = abs(diff_3end) > tolerance,
+      source = dplyr::case_when(
+        is.na(ref_start) & grepl("^ENST", ref_id) ~ "ENST not in reference",
+        is.na(ref_start) ~ "Novel",
+        alt_5end & alt_3end ~ "Alt. both ends",
+        alt_5end ~ "Alt. 5' end",
+        alt_3end ~ "Alt. 3' end",
+        TRUE ~ "Reference"
+      ),
+      source = factor(source, levels = source_levels)
+    ) %>%
+    dplyr::select(transcript_id, ref_id, source, diff_5end, diff_3end)
+}
+
+# Pigeon
+categoryLabel <- function(x){
+  out <- dplyr::coalesce(unname(category_labels[as.character(x)]), "Other")
+  factor(out, levels = names(category_palette))
+}
+
+# ORF filtration
+#' First ORF filter criterion that each transcript fails
+#'
+#' S04b-ORF_Filtration.R applies every criterion at once, so the order only decides the reason given to
+#' a transcript that fails several. The reference isoform status goes first: a transcript that is not a
+#' reference isoform has no reference transcript (and often no reference gene), so it would otherwise fail
+#' the biotypes with "NA". The other criteria follow the order of S04b-ORF_Filtration.R.
+#'
+#' @param summary Isoform summary of step 04a
+#' @param settings orf_filter_settings of one preset
+#' @return transcript_id, reason (criterion, NA when kept) and detail (the failing value, NA for the
+#'   reference isoform status)
+orfFilterReason <- function(summary, settings){
+  criteria <- list(
+    ref_gene_type = list(col = "ref_gene_type", valid = settings$valid_ref_gene_type),
+    ref_tx_type = list(col = "ref_transcript_type", valid = settings$valid_ref_tx_type),
+    orfannotate_type = list(col = "orfannotate_type", valid = settings$valid_orfannotate_type),
+    structural_category = list(col = "structural_category", valid = settings$valid_structural_category)
+  )
+  reason <- rep(NA_character_, nrow(summary))
+  detail <- rep(NA_character_, nrow(summary))
+
+  ## "" (or no value) disables the reference isoform criterion
+  ref_isoform_filter <- suppressWarnings(as.logical(settings$ref_isoform_filter))
+  if(length(ref_isoform_filter) == 1 && !is.na(ref_isoform_filter)){
+    fail <- !(as.logical(summary$ref_isoform) %in% ref_isoform_filter)
+    reason[fail] <- "ref_isoform"
+  }
+
+  for(cr in names(criteria)){
+    valid <- unlist(criteria[[cr]]$valid)
+    if(is.null(valid) || all(valid == "all")) next
+    value <- summary[[criteria[[cr]]$col]]
+    fail <- is.na(reason) & !(value %in% valid)
+    reason[fail] <- cr
+    detail[fail] <- dplyr::coalesce(as.character(value[fail]), "NA")
+  }
+
+  tibble::tibble(transcript_id = summary$transcript_id, reason = reason, detail = detail)
+}
+
+# Tables
+#' Counts by source as "n (%)" columns, one row per group of ...
+#'
+#' @param df Rows with a source column
+#' @param ... Grouping columns
+#' @param drop_empty Drop the sources with no transcript in any group
+#' @param percent Whether to add the share of the row to each count ("n (%)")
+countBySource <- function(df, ..., drop_empty = TRUE, percent = TRUE){
+  counts <- df %>%
+    dplyr::count(..., source, .drop = FALSE) %>%
+    dplyr::group_by(...) %>%
+    dplyr::mutate(Total = sum(n)) %>%
+    dplyr::ungroup() %>%
+    dplyr::filter(Total > 0) # .drop = FALSE also crosses the levels of factor groups
+  keep <- counts %>% dplyr::group_by(source) %>% dplyr::summarise(any = sum(n) > 0) %>%
+    dplyr::filter(any | !drop_empty) %>% dplyr::pull(source)
+  counts %>%
+    dplyr::filter(source %in% keep) %>%
+    dplyr::mutate(value = dplyr::if_else(percent & Total > 0, sprintf("%s (%s)", fmtInt(n), fmtPct(n / Total)), fmtInt(n))) %>%
+    dplyr::select(-n) %>%
+    tidyr::pivot_wider(names_from = source, values_from = value) %>%
+    dplyr::relocate(Total, .after = dplyr::last_col()) %>%
+    dplyr::mutate(Total = fmtInt(Total))
+}
+
+# Figures
+#' Rows of the stage figures (sections 3.1 and 3.2), one per stage
+#'
+#' The stages shared by every ORF filter (Input to 03) go in the top plot ("Initial Steps"), and the
+#' stages of each ORF filter (04 and its ENDomes) in the bottom plot ("By ORF Filter"), one panel per
+#' ORF filter.
+#'
+#' @param label_col Column of stage_info with the row labels (stage_label, or removal_label for the steps)
+#' @return stage_id, y_facet, orf_filter_label and y (top to bottom in the order of the pipeline)
+stageRows <- function(label_col){
+  stage_info %>%
+    dplyr::filter(!is.na(.data[[label_col]])) %>%
+    dplyr::mutate(
+      y_facet = fct_inorder(if_else(is.na(orf_filter), "Initial Steps", "By ORF Filter")),
+      orf_filter_label = fct_inorder(filter_tab_labels[orf_filter]),
+      y = fct_rev(fct_inorder(.data[[label_col]]))
+    ) %>%
+    dplyr::select(stage_id, y_facet, orf_filter_label, y)
+}
+
+#' Height (inches) of a stage figure: one row per stage, and the strips of "Initial Steps", "By ORF Filter"
+#' and the space between the ORF filter panels
+#'
+#' @param rows Rows of the figure, from stageRows()
+stageFigHeight <- function(rows){
+  n_filters <- dplyr::n_distinct(rows$orf_filter_label, na.rm = TRUE)
+  2.4 + 0.38 * nrow(rows) + 0.35 * (n_filters + 2)
+}
+
+#' Merge the top ("Initial Steps") and bottom ("By ORF Filter") plots of a stage figure with patchwork
+#'
+#' Both plots share the title, the legend and the x axis. Their heights follow their rows, and the space
+#' between the ORF filter panels (about 0.2 rows each).
+#'
+#' @param top_plot,bottom_plot Plots of the initial steps and of the ORF filters
+#' @param rows Rows of the figure, from stageRows()
+#' @param legend_pos Position of the shared legend
+mergeStagePlots <- function(top_plot, bottom_plot, rows, title = NULL, subtitle = NULL, legend_pos = "top"){
+  n_top <- sum(rows$y_facet == "Initial Steps")
+  n_filters <- dplyr::n_distinct(rows$orf_filter_label, na.rm = TRUE)
+  heights <- c(n_top, nrow(rows) - n_top + 0.2 * (n_filters - 1))
+
+  patchwork::wrap_plots(
+    top_plot + theme(
+      axis.title.x = element_blank(),
+      plot.margin = margin(0.2, 0.5, 0.3, 0.5, "cm")
+    ),
+    bottom_plot + theme(
+      plot.margin = margin(0, 0.5, 0.2, 0.5, "cm")
+    ),
+    ncol = 1
+  ) +
+    patchwork::plot_layout(heights = heights, guides = "collect", axes = "collect_x") +
+    patchwork::plot_annotation(
+      title = title, subtitle = subtitle,
+      theme = theme_endome(legend_pos = legend_pos, base_size = 11))
+}
+
+#' Share of each structural category within each source, one panel per stage
+plotCategoriesBySource <- function(df, title = NULL, subtitle = NULL){
+  df %>%
+    dplyr::count(stage, source, category) %>%
+    dplyr::group_by(stage, source) %>%
+    dplyr::mutate(prop = n / sum(n), n_source = sum(n)) %>%
+    dplyr::ungroup() %>%
+    dplyr::arrange(source) %>%
+    dplyr::mutate(source_lab = sprintf("%s\n(n = %s)", source, fmtInt(n_source)),
+                  source_lab = factor(source_lab, levels = rev(unique(source_lab)))) %>%
+    ggplot(aes(x = prop, y = source_lab, fill = category)) +
+    geom_col(width = 0.75, colour = "grey25", linewidth = 0.2) +
+    geom_text(aes(label = ifelse(prop >= 0.05, fmtPct(prop, 1), "")),
+              position = position_stack(vjust = 0.5), size = 2.8) +
+    scale_fill_manual(values = category_palette, drop = TRUE) +
+    scale_x_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0))) +
+    facet_wrap(~ stage, ncol = 1, scales = "free_y") +
+    labs(x = "Share of the transcripts of the source", y = NULL, fill = "Structural category",
+         title = title, subtitle = subtitle) +
+    theme_endome(legend_pos = "right", base_size = 11) +
+    theme(panel.grid.major.y = element_blank())
+}
+
+# Tabsets
+renderTabsetByFilter <- function(tabsetFun, level = 3) renderTabset(orf_filters, filter_tab_labels, tabsetFun, level)
+```
+
+# Hidden Section {.unlisted .unnumbered .hidden-heading}
+
+## Changelog {.tabset -}
+
+### v1.2 {-}
+
+**30 November 2026**
+
++ Added section for Window content, end evidence and overlap between 5' and 3' ENDomes.
+
+### v1.1 {-}
+
+**26 November 2026**
+
++ Added support for Isopedia validation.
+
+### v1.0 {-}
+
+**24 November 2026**
+
++ Initial release.
+
++ Added sections for transcript progression, Pigeon artifact removal and ORF filtration.
+
++ Added methodology for the relevant sections.
+
+# Methods {.spacer #methods}
+
+This section explains how each transcript is categorized by its source and how the outputs of each step are loaded, matched and counted. The results sections that follow only plot and tabulate what is computed here. Each validation, the [Isopedia support](#isopedia-support) and the analyses of the [truncated ENDomes](#truncated-endomes), has its own subsection here and its own results sections.
+
+## Transcript sources
+
+Every transcript gets a single label, its **source**, which describes how it relates to the reference annotation (`ref_annotation` in the config). The label is computed once and carried through every later stage by transcript id. That way you can see, at each step, whether a filter hits reference and novel transcripts alike or targets one of them.
+
++ **Reference**: a reference transcript with its annotated ends (both within `r snakemake@params$end_tolerance` bp of the annotation).
++ **Alt. 5' end**, **Alt. 3' end** and **Alt. both ends**: a reference transcript (same intron chain) whose start, end or both differ from the annotation by more than `r snakemake@params$end_tolerance` bp. They come from `isomatch` (`ENST..._altN`) or from `StringTie` extending a reference transcript.
++ **Novel**: a transcript built by the assembly merge.
+
+The source of a transcript is read from its ID and its coordinates, so the same definition applies to every assembly merge and to every stage.
+
++ The reference ID is the transcript ID without the `_altN` suffix that `isomatch` adds to the alternative ends of a reference transcript. A transcript whose reference ID is not in the reference annotation is **Novel**.
++ The other transcripts are compared with their record in the reference annotation. An end that differs by more than `r end_tolerance` bp from the annotation is an **alternative end**.
+
+The end differences are signed, positive when the transcript extends beyond the reference end. Note that `stringtie --merge -G` only extends the right coordinate of a reference transcript, so the alternative ends of the `st_*` assemblies are 3' ends on the + strand and 5' ends on the - strand, and are not evidence-based.
+
+## Data loading and processing {.tabset .breakB4}
+
+The report reads the outputs that each step writes, and follows the transcripts through five stages:
+
++ **Input**: the GTF of the assembly merge (`gffcompare` annotated GTF for `StringTie`, `isomatch_build_transcriptome` for `isomatch`).
++ **02**: `manual_filter`, which keeps the transcripts on chromosomes 1-22, X and Y with a defined strand.
++ **03**: `pigeon filter` with the `pigeon_preset` settings.
++ **04**: `S04b-ORF_Filtration.R`, one stage per ORF filter preset.
++ **05**: transcripts kept by the truncation, read from the `txendcutr` merge table (`tx_in`, one row per binned transcript). A transcript whose truncated model is identical to the one of another transcript of the same gene is in the overlap table (`queryTx`) and not in the merge table, so it is removed here. The ENDome database still keeps it, as superseded by the transcript it is identical to. The bins are the distinct `tx_out` of the merge table.
+
+### Load the outputs {-}
+
+The transcripts of every stage are read from the output directory. Every stage is a subset of the input transcripts, so the source of each transcript is computed once on the input and joined by transcript ID.
+
+Each step gives the transcript IDs of its stage. To explain the removals, the report also reads the pigeon classification and removal reasons (03), the isoform summary of step 04a (04), and the merge and overlap tables of `txendcutr` (05).
+
+Following code chunk loads the input data per pipeline step:
+
+```{r load-data}
+# Reference annotation
+ref_tx <- readGtfTranscripts(
+  smk_inputs$ref_gtf, 
+  c("transcript_id", "gene_id", "gene_name", "transcript_type"))
+
+# Input GTF after the assembly merge
+input_tx <- readGtfTranscripts(
+  smk_inputs$input_gtf, "transcript_id") %>%
+  dplyr::distinct(transcript_id, .keep_all = TRUE)
+
+source_tbl <- classifySource(input_tx, ref_tx) %>%
+  dplyr::left_join(
+    ref_tx %>% 
+      dplyr::select(ref_id = transcript_id, gene_name, transcript_type), 
+    by = "ref_id")
+
+# 02 - chromosome and strand filter (manual_filter)
+assembly_tx <- readGtfTranscripts(smk_inputs$assembly_gtf, c("transcript_id", "gene_name"))
+assembly_ids <- unique(assembly_tx$transcript_id)
+
+# 03 - pigeon classification of every 02 transcript, the transcripts it kept and
+# the removal reasons
+pigeon_tbl <- readr::read_tsv(
+  smk_inputs$pigeon_classification,
+  col_select = c(isoform, length, exons, structural_category, subcategory,
+                 associated_gene, associated_transcript)) %>%
+  dplyr::rename(transcript_id = isoform)
+
+if(skip_pigeon_filter){
+  pigeon_kept_ids <- pigeon_tbl$transcript_id
+  pigeon_reasons <- tibble::tibble(transcript_id = character(), reason = character())
+}else{
+  pigeon_kept_ids <- readr::read_tsv(smk_inputs$pigeon_kept, col_select = "isoform")$isoform
+  pigeon_reasons <- readr::read_csv(pigeon_reasons_path, comment = "#") %>%
+    dplyr::transmute(transcript_id = filtered_isoform, reason = filter)
+}
+
+# 04 - isoform summary (every 03 transcript) and the transcripts of each ORF
+# filter
+isoform_summary <- readr::read_tsv(
+  smk_inputs$isoform_summary,
+  col_select = c(transcript_id, gene_name, structural_category, subcategory,
+                 ref_isoform, orfannotate_type, ref_transcript_type, ref_gene_type))
+
+orf_filter_ids <- lapply(orf_filter_paths, function(p){
+  unique(readGtfTranscripts(p, "transcript_id")$transcript_id)
+})
+
+# 05 - transcripts kept by the truncation of each ENDome, the transcripts
+# removed because their truncated structure is identical to another one
+endome_tx <- stats::setNames(lapply(endomes, function(e){
+  merge_tbl <- readr::read_tsv(endome_info$path[endome_info$endome == e])
+  overlap_tbl <- readr::read_tsv(overlap_paths[[e]], col_select = c(queryTx, subjectTx))
+  list(ids = unique(merge_tbl$tx_in),
+       identical_ids = setdiff(unique(overlap_tbl$queryTx), merge_tbl$tx_in),
+       n_bins = dplyr::n_distinct(merge_tbl$tx_out))
+}), endomes)
+
+## 05 removal reason
+reasons_05 <- purrr::imap(endome_tx, function(x, e){
+  tibble::tibble(stage_id = paste0("s05.", e), 
+                 transcript_id = x$identical_ids, 
+                 reason_05 = "Merged (identical after truncation)")
+}) %>% dplyr::bind_rows()
+```
+
+### Transcripts per stage {-}
+
+Every stage is described once in `stage_info`, with its step, its labels in the figures and the stage it comes from (`previous`). Transcripts of each stage are then counted by source.
+
+Following code chunk merge the transcripts per pipeline step (`stage_members`), and checks that all transcripts are sourced from the input.
+
+```{r stage-data}
+# Stages, in the order of the pipeline
+stage_info <- dplyr::bind_rows(
+  tibble::tibble(
+    stage_id = c("input", "s02", "s03"),
+    step = c("Input", "02", "03"),
+    stage_label = c("Input", "02 - Assembly", "03 - Pigeon"),
+    removal_label = c(NA, "02 - Chrom./Strand", "03 - Pigeon")
+  ),
+  tibble::tibble(
+    stage_id = paste0("s04.", orf_filters),
+    step = c("04"),
+    orf_filter = orf_filters,
+    stage_label = c("04 - ORF Filter"),
+    removal_label = c("04 - ORF Filter")
+  ),
+  endome_info %>% 
+    dplyr::transmute(
+      stage_id = paste0("s05.", endome),
+      step = "05",
+      orf_filter = as.character(orf_filter),
+      endome,
+      stage_label = paste("05 -", sub(" End", "", txEnd_label), width_label),
+      removal_label = paste("05 - Trunc.", sub(" End", "", txEnd_label), width_label)
+    )
+)
+
+stage_info <- stage_info %>% 
+  dplyr::mutate(previous = dplyr::case_when(
+    step == "Input" ~ NA_character_,
+    step == "02" ~ "input",
+    step == "03" ~ "s02",
+    step == "04" ~ "s03",
+    step == "05" ~ paste0("s04.", orf_filter)
+  ))
+
+# Count transcripts in each stage
+stage_ids <- c(
+  list(input = input_tx$transcript_id, s02 = assembly_ids, s03 = pigeon_kept_ids),
+  stats::setNames(orf_filter_ids, paste0("s04.", orf_filters)),
+  stats::setNames(lapply(endome_tx, `[[`, "ids"), paste0("s05.", endomes))
+)
+
+stage_members <- purrr::imap(stage_ids, function(ids, s){
+  tibble::tibble(stage_id = s, transcript_id = ids)
+}) %>% 
+  dplyr::bind_rows() %>% 
+  dplyr::left_join(
+    source_tbl %>% 
+      dplyr::select(transcript_id, source), 
+    by = "transcript_id")
+
+# Ensure that all transcripts are from the input
+not_in_input <- stage_members %>% dplyr::filter(is.na(source)) %>% dplyr::count(stage_id)
+
+if(nrow(not_in_input) > 0){
+  stop("Transcripts not in the input GTF: ", 
+       paste(sprintf("%s (%s)", not_in_input$stage_id, not_in_input$n), collapse = ", "))
+}
+```
+
+### Removed transcript reasons {-}
+
+Removed transcripts get categorized by their removal reason:
+
++ **02**: a non-canonical chromosome or no strand, from the coordinates of the input GTF.
++ **03**: the reason written by `pigeon filter` (`..._reasons.txt`).
++ **04**: the first ORF filter criterion that the transcript fails.
++ **05**: *Merged (identical after truncation)* for the transcripts in the overlap table, and *Not in any bin* otherwise.
+
+Following code chunk explains why transcripts were removed in each step:
+
+```{r stage-removal-data}
+# Removed transcripts
+removed <- stage_info %>%
+  dplyr::filter(!is.na(previous)) %>%
+  dplyr::select(stage_id, previous) %>%
+  purrr::pmap(function(stage_id, previous){
+    tibble::tibble(stage_id = stage_id,
+                   transcript_id = setdiff(stage_ids[[previous]], stage_ids[[stage_id]]))
+  }) %>% dplyr::bind_rows()
+
+# Removal reason of each transcripts
+
+## Step 02 - Chromosome and Strand filter
+reasons_02 <- input_tx %>% 
+  dplyr::transmute(
+    transcript_id,
+    reason = dplyr::case_when(
+      !grepl("^(chr)?([1-9]|1[0-9]|2[0-2]|X|Y)$", seqname) ~ "Non-canonical chromosome",
+      !strand %in% c("+", "-") ~ "No strand",
+      TRUE ~ "Other"
+    ),
+    detail = dplyr::if_else(reason == "Non-canonical chromosome", sub("[0-9.]+$", "", seqname), NA)
+  )
+
+## Step 04 - ORF Filtration: first failing criterion of each ORF filter
+reasons_04 <- purrr::map(orf_filters, function(f){
+  dplyr::mutate(orfFilterReason(isoform_summary, orf_filter_settings[[f]]),
+                stage_id = paste0("s04.", f))
+}) %>% dplyr::bind_rows()
+
+# Updated the removed transcripts with Step and Reason
+removed <- removed %>%
+  dplyr::left_join(
+    stage_info %>%
+      dplyr::select(stage_id, step), 
+    by = "stage_id") %>%
+  dplyr::left_join(
+    reasons_02 %>% 
+      dplyr::rename(reason_02 = reason, detail_02 = detail), 
+    by = "transcript_id") %>%
+  dplyr::left_join(
+    pigeon_reasons %>% 
+      dplyr::rename(reason_03 = reason), 
+    by = "transcript_id") %>%
+  dplyr::left_join(
+    reasons_04 %>%  
+      dplyr::rename(reason_04 = reason, detail_04 = detail),
+    by = c("stage_id", "transcript_id")) %>%
+  dplyr::left_join(reasons_05, by = c("stage_id", "transcript_id")) %>%
+  dplyr::mutate(
+    reason = dplyr::case_when(
+      step == "02" ~ reason_02,
+      step == "03" ~ dplyr::coalesce(reason_03, "Not in the pigeon reasons"),
+      step == "04" ~ dplyr::coalesce(unname(criterion_labels[reason_04]), 
+                                     "Not explained by the criteria"),
+      step == "05" ~ dplyr::coalesce(reason_05, "Not in any bin")
+    ),
+    detail = dplyr::case_when(step == "02" ~ detail_02, step == "04" ~ detail_04, TRUE ~ NA)
+  ) %>%
+  dplyr::select(stage_id, step, transcript_id, reason, detail) %>%
+  dplyr::left_join(
+    source_tbl %>% 
+      dplyr::select(transcript_id, source), 
+    by = "transcript_id")
+
+
+# Pigeon classification of every 02 transcript
+pigeon_tbl <- pigeon_tbl %>%
+  dplyr::left_join(source_tbl, by = "transcript_id") %>%
+  dplyr::left_join(pigeon_reasons, by = "transcript_id") %>%
+  dplyr::mutate(category = categoryLabel(structural_category),
+                kept = transcript_id %in% pigeon_kept_ids)
+
+# Counts per stage
+stage_counts <- stage_members %>%
+  dplyr::mutate(source = factor(source, levels = source_levels)) %>%
+  dplyr::count(stage_id, source)
+
+removed_counts <- removed %>%
+  dplyr::mutate(source = factor(source, levels = source_levels)) %>%
+  dplyr::count(stage_id, source)
+```
+
+### Check against pigeon {-}
+
+The table below compares the source with the pigeon subcategory of the full-splice matches of the assembly (02). Differences are expected for short reference transcripts (< 200 nt), which pigeon does not label as full-splice matches (most of them become *Intergenic*, and are removed by the pigeon filter).
+
+```{r source-vs-pigeon, echo = FALSE}
+pigeon_tbl %>%
+  dplyr::filter(!is.na(source)) %>%
+  dplyr::mutate(pigeon = dplyr::if_else(
+    structural_category == "full-splice_match",
+    paste("FSM:", subcategory), 
+    paste("Not FSM:", category))) %>%
+  dplyr::count(pigeon, source) %>%
+  dplyr::arrange(source) %>%
+  tidyr::pivot_wider(names_from = source, values_from = n, values_fill = 0) %>%
+  dplyr::arrange(!startsWith(pigeon, "FSM"), pigeon) %>%
+  dplyr::mutate(dplyr::across(-pigeon, fmtInt)) %>%
+  dplyr::rename(`Pigeon category` = pigeon) %>%
+  renderTable(style = "md", align = c("l", rep("r", ncol(.) - 1)),
+              caption = sprintf(
+                "Transcripts of the assembly (02) by pigeon category and source, of %s.", 
+                wc$prefix))
+```
+
+## Isopedia support {.tabset .breakB3}
+
+[Isopedia](https://github.com/zhengxinchang/isopedia) checks whether the transcripts are seen in public long-read data. For every transcript of a query GTF, it counts the reads of each sample of an index that support it. It is only used for validation.
+
++ **Query**: the pipeline queries the assembly of step 02 with `isopedia isoform`, and `S02c-Isopedia_Summary.R` sums the evidence of every sample per transcript. To build the query, `gffread` sorts the assembly and drops a few very short transcripts.
+
++ **Full-splice-match (FSM) reads**: reads of an index sample whose whole intron chain matches the one of the transcript, within `flank` bp at each junction. The ends are ignored for FSM matching. A sample is *positive* when it has at least `min_read` FSM reads, and a transcript is *detected* when at least `min_samples` samples are positive. Only Isopedia's own FSM metrics are used.
+
++ **Abundance**: counts per million (CPM) are the FSM reads per million reads of the sample (`total_evidence`), either averaged over every sample of the index (zeros included) or taken as their maximum.
+
+Two kinds of transcripts need a special treatment when reading the results:
+
++ **Alternative ends share their FSM reads with the reference transcript**: *Alt. 5' end*, *Alt. 3' end* and *Alt. both ends* keep the intron chain of their reference transcript, so their FSM reads, positive samples and detection are those of the reference transcript, and detection says nothing about the alternative end. Only the [tighter detection](#isopedia-tighter-detection) tests the alternative end itself. This is Isopedia's definition of detection, which only uses the reads that match the intron chain (`RC_FSM_JC`). The `tss_wob` and `tes_wob` settings do not change that match, and only count which of those reads also reach the TSS, the TES or both.
+
++ **Mono-exon transcripts**: Isopedia matches them by their ends (within `mono_exon_wobble` bp). Their detection is weaker evidence.
+
+### Query settings {-}
+
+```{r isopedia-settings, echo = FALSE}
+iso_settings <- params$isopedia_settings
+
+tibble::tribble(
+  ~Parameter, ~Value, ~Description,
+  "isopedia_version", fmtSetting(params$isopedia_version), "Isopedia release",
+  "isopedia_index", fmtSetting(params$isopedia_index), "Index queried (pre-built human index by default)",
+  "flank", fmtSetting(iso_settings$flank), "Largest distance (bp) between a read and a transcript junction",
+  "tss_wob / tes_wob", paste(iso_settings$tss_wob, "/", iso_settings$tes_wob), "Largest distance (bp) of a read end to the TSS / TES that supports it",
+  "mono_exon_wobble", fmtSetting(iso_settings$mono_exon_wobble), "Largest distance (bp) of the ends of a read to the ends of a mono-exon transcript",
+  "min_read", fmtSetting(iso_settings$min_read), "FSM reads of a positive sample",
+  "min_samples", fmtSetting(iso_settings$min_samples), "Positive samples of a detected transcript"
+) %>%
+  renderTable(style = "md", caption = "Isopedia query and summary settings.")
+```
+
+### Load and join {-}
+
+The Isopedia summary is read once and joined to the transcripts of every later stage:
+
+```{r isopedia-data}
+# Isopedia summary of every transcript of the assembly (02)
+iso_tx <- readr::read_tsv(smk_inputs$isopedia_transcripts) %>%
+  dplyr::rename(transcript_id = trans_id)
+
+# Columns of the tighter detection (S02c-Isopedia_Summary.R v1.4 or later)
+tight_available <- all(c("detected_tss_tes", "n_pos_fsm_tss_tes") %in% names(iso_tx))
+
+# Index samples
+iso_samples <- readr::read_tsv(smk_inputs$isopedia_samples)
+
+# Detection of the transcripts of every stage from 02 on (the input stage is not queried)
+iso_members <- stage_members %>%
+  dplyr::filter(stage_id != "input") %>%
+  dplyr::left_join(
+    iso_tx %>% 
+      dplyr::select(transcript_id, detected), 
+    by = "transcript_id")
+
+stage_info <- stage_info %>%
+  dplyr::mutate(isopedia_label = dplyr::if_else(stage_id == "input", NA_character_, stage_label))
+
+# Ensure that all transcripts are in the Isopedia summary
+not_in_isopedia <- iso_members %>% dplyr::filter(is.na(detected)) %>% dplyr::count(stage_id)
+
+# Transcripts of the assembly (02) with their source and strand
+iso_02 <- iso_tx %>%
+  dplyr::inner_join(
+    source_tbl %>%
+      dplyr::select(transcript_id, source), by = "transcript_id") %>%
+  dplyr::left_join(
+    input_tx %>% 
+      dplyr::select(transcript_id, strand), by = "transcript_id") %>%
+  dplyr::filter(transcript_id %in% assembly_ids) %>%
+  dplyr::mutate(source = factor(source, levels = source_levels), mono_exon = exon_count == 1)
+```
+
+```{r not-in-isopedia, echo = FALSE, results = "asis"}
+if(nrow(not_in_isopedia) > 0){
+  cat(sprintf(
+    "**Note:** %s transcripts were dropped from the Isopedia query (see *Query* above).\nIDs: %s.\n\n",
+    fmtInt(sum(not_in_isopedia$n)), 
+    paste(head(unique(iso_members$transcript_id[is.na(iso_members$detected)]), 5), collapse = ", ")))
+}
+```
+
+### Index samples {-}
+
+The index used for this render holds `r fmtInt(nrow(iso_samples))` samples`r if("source" %in% names(iso_samples)) paste0(" (", paste(sprintf("%s from %s", fmtInt(as.vector(table(iso_samples$source))), names(table(iso_samples$source))), collapse = ", "), ")") else ""`.
+
+```{r isopedia-samples-table, echo = FALSE}
+## Tissue as written in the index metadata, without case or spacing differences
+## ("all" when there is no tissue column)
+index_tissue <- if("tissue" %in% names(iso_samples)) iso_samples$tissue else "all"
+
+iso_samples %>%
+  dplyr::mutate(tissue = dplyr::coalesce(dplyr::na_if(stringr::str_squish(tolower(index_tissue)), ""), "unknown")) %>%
+  dplyr::group_by(tissue) %>%
+  dplyr::summarise(
+    n_samples = dplyr::n(),
+    n_projects = dplyr::n_distinct(project),
+    median_reads = stats::median(total_evidence, na.rm = TRUE),
+    total_reads = sum(total_evidence, na.rm = TRUE),
+    .groups = "drop"
+  ) %>%
+  dplyr::arrange(dplyr::desc(n_samples)) %>%
+  dplyr::transmute(Tissue = tissue, Samples = n_samples, 
+                   Projects = n_projects,
+                   `Median reads per sample` = fmtInt(median_reads), 
+                   `Total reads` = fmtInt(total_reads)) %>%
+  renderTable(style = "html", pageLength = 10,
+              caption = "Index samples per tissue. The reads are the total isoform evidence of each sample, as reported by Isopedia.")
+```
+
+## Truncated ENDomes
+
+Three analyses look at the windows themselves:
+
++ **Window content**: what a read inside a window can report on. A window reaches the CDS when it is longer than the predicted UTR at its end, and is spliced when it has more than one exon.
+
++ **End evidence**: whether the end that an ENDome measures is supported by independent evidence. The TSS of every 5' window is compared with the `refTSS` peaks, and the TES of every 3' window with the `PolyASite` clusters, both as distributed by `isomatch` (`human.grch38.tss.bed` and `human.grch38.tes.bed`). An end is supported when it lies within `r evidence_tolerance` bp of a peak (or cluster) on the same strand.
+
++ **Overlap between the 5' and 3' ENDomes**: when the configuration builds both a 5' and a 3' ENDome of the same ORF filter, each window of one ENDome is compared with the windows of the other. We measure:
+    + **Strength**: the share of bases of the window covered by any window of the other ENDome. *None* (0%), *Low* (up to `r fmtPct(overlap_low, 1)`), *Medium* (up to `r fmtPct(overlap_medium, 1)`), *High* (below 100%) and *Full* (100%).
+    + **Type**: what an overlapping window overlaps. It is *Own transcript* when it only overlaps the opposite window of its own transcript. Otherwise it is *Other isoforms, same gene* when all the windows it overlaps belong to its gene, and *Other genes* when at least one belongs to another gene.
+
+```{r endome-window-data}
+# Windows of every ENDome
+endome_windows <- purrr::map(endome_gtf_paths, function(p){
+  exons <- rtracklayer::import(p, feature.type = "exon")
+  S4Vectors::split(exons[, c("transcript_id", "gene_id")], exons$transcript_id)
+})
+
+# ORF and UTR lengths of every transcript
+utr_tbl <- readr::read_tsv(
+  smk_inputs$isoform_summary, 
+  col_select = c(transcript_id, orf_len, utr5_len, utr3_len), 
+  show_col_types = FALSE)
+
+# One row per window
+window_tbl <- purrr::imap(endome_windows, function(windows, e){
+  tibble::as_tibble(unlist(windows, use.names = FALSE)) %>%
+    dplyr::group_by(transcript_id) %>%
+    dplyr::summarise(
+      gene_id = gene_id[1], 
+      seqnames = as.character(seqnames[1]), 
+      strand = as.character(strand[1]),
+      start = min(start), 
+      end = max(end), 
+      window_len = sum(width), 
+      n_exons = dplyr::n(), 
+      .groups = "drop") %>%
+    dplyr::mutate(endome = e, .before = 1)
+}) %>%
+  dplyr::bind_rows() %>%
+  dplyr::left_join(
+    endome_info %>% dplyr::select(endome, orf_filter, txEnd), 
+    by = "endome") %>%
+  dplyr::left_join(
+    source_tbl %>% dplyr::select(transcript_id, source),
+    by = "transcript_id") %>%
+  dplyr::left_join(utr_tbl, by = "transcript_id") %>%
+  dplyr::mutate(
+    source = factor(source, levels = source_levels),
+    end_pos = dplyr::case_when(
+      txEnd == "5p" & strand == "+" ~ start, 
+      txEnd == "5p" ~ end,
+      strand == "+" ~ end, 
+      TRUE ~ start),
+    utr_len = dplyr::coalesce(dplyr::if_else(txEnd == "5p", utr5_len, utr3_len), 0),
+    content = dplyr::case_when(
+      is.na(orf_len) ~ "No ORF",
+      window_len > utr_len & n_exons > 1 ~ "Reaches the CDS, spliced",
+      window_len > utr_len ~ "Reaches the CDS, unspliced",
+      n_exons > 1 ~ "UTR only, spliced",
+      TRUE ~ "UTR only, unspliced"),
+    content = factor(content, levels = names(content_palette))
+  ) %>%
+  dplyr::select(-orf_len, -utr5_len, -utr3_len)
+
+# End evidence
+readEvidence <- function(path){
+  bed <- readr::read_tsv(
+    path, skip = 1, col_types = "cii--c",
+    col_names = c("seqnames", "start", "end", "id", "score", "strand"))
+  GenomicRanges::GRanges(bed$seqnames, IRanges::IRanges(bed$start + 1, bed$end), strand = bed$strand)
+}
+end_evidence <- list(
+  "5p" = readEvidence(smk_inputs$tss_evidence), 
+  "3p" = readEvidence(smk_inputs$tes_evidence))
+
+# Distance (bp) of the measured end of every window to the nearest peak on the same strand
+window_tbl$end_distance <- NA_real_
+
+for(site in names(end_evidence)){
+  rows <- which(window_tbl$txEnd == site)
+  ends <- GenomicRanges::GRanges(
+    window_tbl$seqnames[rows], 
+    IRanges::IRanges(window_tbl$end_pos[rows], width = 1),
+    strand = window_tbl$strand[rows])
+  
+  nearest <- suppressWarnings(GenomicRanges::distanceToNearest(ends, end_evidence[[site]]))
+  window_tbl$end_distance[rows[S4Vectors::queryHits(nearest)]] <- S4Vectors::mcols(nearest)$distance
+}
+
+window_tbl <- window_tbl %>% 
+  dplyr::mutate(end_supported = dplyr::coalesce(end_distance <= evidence_tolerance, FALSE))
+```
+
+The overlap between the 5' and 3' ENDomes, when the configuration has both:
+
+```{r endome-overlap-data}
+#' Strength class of the share of a window covered by the opposite ENDome
+overlapStrength <- function(pct){
+  factor(
+    dplyr::case_when(
+      pct == 0 ~ "None", 
+      pct <= overlap_low ~ "Low", 
+      pct <= overlap_medium ~ "Medium",
+      pct < 1 ~ "High", 
+      .default = "Full"), 
+    levels = names(strength_palette))
+}
+
+#' Overlap of every window of one ENDome with the windows of another
+measureOverlap <- function(query, subject){
+  geneOf <- function(windows){ 
+    exons <- unlist(windows)
+    exons$gene_id[!duplicated(names(exons))] %>% 
+      stats::setNames(unique(names(exons))) 
+  }
+  
+  query_gene <- geneOf(query)
+  subject_gene <- geneOf(subject)
+  
+  ## Bases of each query window covered by any subject window
+  query_exons <- unlist(query)
+  subject_bases <- GenomicRanges::reduce(unlist(subject, use.names = FALSE))
+  hits <- GenomicRanges::findOverlaps(query_exons, subject_bases)
+  
+  covered <- tibble::tibble(
+    transcript_id = names(query_exons)[S4Vectors::queryHits(hits)],
+    bp = GenomicRanges::width(
+      GenomicRanges::pintersect(query_exons[S4Vectors::queryHits(hits)],
+                                subject_bases[S4Vectors::subjectHits(hits)]))
+  ) %>%
+    dplyr::group_by(transcript_id) %>%
+    dplyr::summarise(bp = sum(bp), .groups = "drop")
+
+  ## Subject windows that overlap each query window
+  window_hits <- GenomicRanges::findOverlaps(query, subject)
+  
+  categories <- tibble::tibble(
+    transcript_id = names(query)[S4Vectors::queryHits(window_hits)],
+    subject_id = names(subject)[S4Vectors::subjectHits(window_hits)]
+  ) %>%
+    dplyr::mutate(query_gene = query_gene[transcript_id], 
+                  subject_gene = subject_gene[subject_id]) %>%
+    dplyr::group_by(transcript_id) %>%
+    dplyr::summarise(
+      n_tx = dplyr::n(), 
+      own = any(subject_id == transcript_id),
+      n_genes = dplyr::n_distinct(subject_gene), 
+      same_gene = all(subject_gene == query_gene), 
+      .groups = "drop") %>%
+    dplyr::transmute(
+      transcript_id,
+      tx_category = dplyr::case_when(
+        n_tx == 1 & own ~ "Own transcript only",
+        n_tx == 1 ~ "One other transcript", 
+        .default = "Several transcripts"),
+      gene_category = dplyr::case_when(
+        same_gene ~ "Same gene", 
+        n_genes == 1 ~ "One other gene", 
+        .default = "Several genes")
+    )
+  
+  tibble::tibble(
+    transcript_id = names(query), 
+    window_len = sum(GenomicRanges::width(query))) %>%
+    dplyr::left_join(covered, by = "transcript_id") %>%
+    dplyr::left_join(categories, by = "transcript_id") %>%
+    dplyr::mutate(
+      pct = dplyr::coalesce(bp, 0L) / window_len, 
+      strength = overlapStrength(pct)) %>%
+    dplyr::select(transcript_id, pct, strength, tx_category, gene_category)
+}
+
+## 5' and 3' ENDomes of the same ORF filter
+overlap_pairs <- dplyr::inner_join(
+  endome_info %>% 
+    dplyr::filter(txEnd == "5p") %>% 
+    dplyr::select(orf_filter, endome_5p = endome, width_5p = width_label),
+  endome_info %>% 
+    dplyr::filter(txEnd == "3p") %>% 
+    dplyr::select(orf_filter, endome_3p = endome, width_3p = width_label),
+  by = "orf_filter", 
+  relationship = "many-to-many") %>%
+  dplyr::mutate(
+    pair = paste(endome_5p, endome_3p, sep = "_vs_"),
+    width_label = sprintf("5' %s vs 3' %s", width_5p, width_3p),
+    label = sprintf("%s: %s", filter_tab_labels[as.character(orf_filter)], width_label),
+    tab_label = sprintf("%s<br>%s", filter_tab_labels[as.character(orf_filter)], width_label))
+has_pairs <- nrow(overlap_pairs) > 0
+
+## Tabs of the results section
+overlap_filters <- unique(as.character(overlap_pairs$orf_filter))
+overlap_filter_tab_class <- if(has_pairs) tabClass(length(overlap_filters), max_tabs_per_row, tab_style) else ""
+overlap_tab_class <- if(has_pairs) tabClass(nrow(overlap_pairs), max_tabs_per_row, tab_style) else ""
+
+## Height of the strength figure
+overlap_fig_height <- if(has_pairs) 1.8 + 1.1 * max(table(overlap_pairs$orf_filter)) else 5
+
+## Both directions of every pair
+direction_levels <- c("5' windows in the 3' ENDome", "3' windows in the 5' ENDome")
+
+if(has_pairs){
+  pair_overlaps <- purrr::pmap(overlap_pairs, function(pair, endome_5p, endome_3p, ...){
+    dplyr::bind_rows(
+      measureOverlap(endome_windows[[endome_5p]], 
+                     endome_windows[[endome_3p]]) %>% 
+        dplyr::mutate(direction = direction_levels[1]),
+      measureOverlap(endome_windows[[endome_3p]], 
+                     endome_windows[[endome_5p]]) %>% 
+        dplyr::mutate(direction = direction_levels[2])
+    ) %>%
+      dplyr::mutate(pair = pair, .before = 1)
+  }) %>% 
+    dplyr::bind_rows() %>% 
+    dplyr::left_join(
+      overlap_pairs %>%
+        dplyr::select(pair, orf_filter, width_label),
+      by = "pair") %>%
+    dplyr::mutate(
+      direction = factor(direction, levels = direction_levels),
+      type = dplyr::case_when(
+        strength == "None" ~ NA_character_,
+        tx_category == "Own transcript only" ~ "Own transcript",
+        gene_category == "Same gene" ~ "Other isoforms, same gene",
+        .default = "Other genes"),
+      type = factor(type, levels = names(overlap_type_palette)))
+}else{
+  pair_overlaps <- NULL
+}
+```
+
+# Transcript progression {.spacer #progression}
+
+This section counts the transcripts of every stage, from the GTF of the assembly merge (*Input*) to the ENDomes, colored by their source.
+
+```{r stage-plot-data}
+## Transcripts per stage, and their share of the input ("n (x%)")
+stage_n <- stage_counts %>% dplyr::group_by(stage_id) %>% dplyr::summarise(n = sum(n))
+n_input <- stage_n$n[stage_n$stage_id == "input"]
+
+stage_totals <- stage_n %>%
+  dplyr::mutate(x = n, label = sprintf("%s (%s)", fmtInt(n), fmtPct(n / n_input))) %>%
+  dplyr::select(stage_id, x, label)
+
+## Height of the figures: one row per stage (3.1) and per step (3.2)
+stages_fig_height <- stageFigHeight(stageRows("stage_label"))
+removed_fig_height <- stageFigHeight(stageRows("removal_label"))
+```
+
+## Transcripts per stage
+
+The top panel follows the transcriptome through the stages shared by every ORF filter. The second panel is further split by the ORF filter. All panels share the x axis, and the label of each bar gives its transcripts and their share of the input.
+
+```{r}
+#' Transcripts of every stage
+#'
+#' @param stage_counts Transcripts per stage and source
+#' @param stage_totals Labels at the end of the bars
+plotStagesBySource <- function(stage_counts, stage_totals, title = NULL, subtitle = NULL){
+  x_max <- max(stage_totals$x)
+  rows <- stageRows("stage_label")
+
+  # Create the main plot dataframe
+  df <- stage_counts %>%
+    dplyr::filter(n > 0) %>%
+    dplyr::mutate(source = factor(source, levels = source_levels)) %>%
+    dplyr::inner_join(rows, by = "stage_id")
+  totals <- dplyr::inner_join(rows, stage_totals, by = "stage_id")
+
+  # Ensure source order, and the same legend in both plots
+  sources <- levels(droplevels(df$source))
+
+  # Layers shared by the top and bottom plots
+  bar_layers <- list(
+    geom_col(width = 0.75, colour = "grey25", linewidth = 0.2,
+             position = position_stack(reverse = TRUE)),
+    scale_fill_manual(values = source_palette, limits = sources),
+    scale_x_continuous(
+      labels = scales::label_comma(), expand = expansion(mult = c(0, 0.25)),
+      limits = c(0, x_max)),
+    labs(x = "Transcripts", y = NULL, fill = "Source"),
+    theme_endome(legend_pos = "top", base_size = 11),
+    theme(
+      panel.grid.major.y = element_blank(),
+      strip.text.y = element_text(angle = 0))
+  )
+
+  # Top Plot
+  top_plot <- df %>%
+    dplyr::filter(y_facet == "Initial Steps") %>%
+    ggplot(aes(x = n, y = y, fill = source)) +
+    bar_layers +
+    geom_text(data = totals %>% dplyr::filter(y_facet == "Initial Steps"),
+              aes(x = x, y = y, label = label),
+              inherit.aes = FALSE, hjust = -0.08, size = 3) +
+    facet_grid(cols = vars(y_facet))
+
+  # Bottom Plot
+  bottom_plot <- df %>%
+    dplyr::filter(y_facet == "By ORF Filter") %>%
+    ggplot(aes(x = n, y = y, fill = source)) +
+    bar_layers +
+    geom_text(data = totals %>% dplyr::filter(y_facet == "By ORF Filter"),
+              aes(x = x, y = y, label = label),
+              inherit.aes = FALSE, hjust = -0.08, size = 3) +
+    facet_grid(orf_filter_label ~ y_facet, scales = "free_y", space = "free_y")
+
+  # Merge plots
+  mergeStagePlots(top_plot, bottom_plot, rows, title = title, subtitle = subtitle)
+}
+```
+
+
+```{r stage-plot-counts, fig.height = stages_fig_height, fig.width = 11}
+plotStagesBySource(stage_counts, stage_totals,
+                   title = "Transcripts per stage",
+                   subtitle = sprintf("%s | %% of the input", wc$prefix))
+```
+
+The same counts as a table, with the share of each source in the stage and the bins of each ENDome:
+
+```{r stage-table, echo = FALSE}
+stage_tbl <- stage_members %>%
+  dplyr::mutate(source = factor(source, levels = source_levels)) %>%
+  countBySource(stage_id) %>%
+  dplyr::right_join(
+    stage_info %>% 
+      dplyr::select(stage_id, stage_label, orf_filter, endome), by = "stage_id") %>%
+  dplyr::mutate(
+    Bins = dplyr::if_else(is.na(endome), "", fmtInt(purrr::map_int(endome_tx, "n_bins")[endome])),
+    group = dplyr::if_else(
+      is.na(orf_filter), 
+      "Initial Steps", 
+      paste("ORF filter:", filter_tab_labels[orf_filter])),
+    group = factor(
+      group, 
+      levels = c("Initial Steps", paste("ORF filter:", filter_tab_labels[orf_filters])))
+  ) %>%
+  dplyr::arrange(group, match(stage_id, stage_info$stage_id)) %>%
+  dplyr::rename(Stage = stage_label) %>%
+  dplyr::relocate(Stage)
+
+stage_kbl <- stage_tbl %>%
+  dplyr::select(-stage_id, -orf_filter, -endome, -group) %>%
+  renderTable(
+    style = "md", align = c("l", rep("r", ncol(.) - 1)),
+    caption = sprintf("Transcripts per stage and source of %s. 05: transcripts kept by the truncation, and the bins of the ENDome.", wc$prefix))
+
+for(g in levels(stage_tbl$group)){
+  rows <- which(stage_tbl$group == g)
+  stage_kbl <- kableExtra::pack_rows(stage_kbl, g, min(rows), max(rows), 
+                                     label_row_css = "background-color: #CCC; color: #fff;")
+}
+
+stage_kbl
+```
+
+## Transcripts removed per step
+
+Share of the transcripts of each source in the previous stage that got removed:
+
+```{r}
+#' Heatmap of removed transcripts
+#'
+#' @param removed_counts Transcripts removed per step and source
+#' @param stage_counts Transcripts per stage and source
+plotRemovalRate <- function(removed_counts, stage_counts, title = NULL, subtitle = NULL){
+  rows <- stageRows("removal_label")
+
+  # Removal rate of each step and source
+  df <- removed_counts %>%
+    dplyr::left_join(stage_info %>% dplyr::select(stage_id, previous),
+                     by = "stage_id") %>%
+    dplyr::left_join(stage_counts %>% dplyr::rename(previous = stage_id, n_previous = n),
+                     by = c("previous", "source")) %>%
+    dplyr::filter(n_previous > 0) %>%
+    dplyr::mutate(rate = n/n_previous) %>%
+    dplyr::select(stage_id, source, rate, n) %>%
+    dplyr::inner_join(rows, by = "stage_id") %>%
+    dplyr::mutate(label = sprintf("%s\n(%s)", fmtPct(rate, 0.1), fmtInt(n)))
+
+  # Layers shared by the top and bottom plots
+  tile_layers <- list(
+    geom_tile(color = "black", linewidth = 0.25),
+    geom_text(aes(label = label, colour = rate > 1),
+              size = 2.8, lineheight = 0.9, show.legend = FALSE),
+    viridis::scale_fill_viridis(option = "rocket", begin = 0.6, direction = -1,
+                                labels = scales::percent, limits = c(0, 1)),
+    scale_colour_manual(values = c(`FALSE` = "black", `TRUE` = "white")),
+    scale_y_discrete(expand = 0),
+    scale_x_discrete(expand = 0, drop = TRUE),
+    labs(x = NULL, y = NULL, fill = "Removed"),
+    guides(fill = guide_colorbar(
+      barheight = unit(45, "mm"), barwidth = unit(6, "mm"),
+      frame.colour = "black",
+      theme = theme(legend.ticks = element_line(linewidth = 0.6, color = "black"))
+    )),
+    theme_endome(legend_pos = "right", base_size = 11),
+    theme(panel.grid.major = element_blank(), axis.ticks = element_blank(),
+          panel.background = element_rect(fill = "white", colour = NA),
+          strip.text.y = element_text(angle = 0))
+  )
+
+  # Top Plot
+  top_plot <- df %>%
+    dplyr::filter(y_facet == "Initial Steps") %>%
+    ggplot(aes(x = source, y = y, fill = rate)) +
+    tile_layers +
+    facet_grid(cols = vars(y_facet))
+
+  # Bottom Plot
+  bottom_plot <- df %>%
+    dplyr::filter(y_facet == "By ORF Filter") %>%
+    ggplot(aes(x = source, y = y, fill = rate)) +
+    tile_layers +
+    facet_grid(orf_filter_label ~ y_facet, scales = "free_y", space = "free_y")
+
+  # Merge plots
+  mergeStagePlots(top_plot, bottom_plot, rows, title = title, subtitle = subtitle, legend_pos = "right")
+}
+```
+
+```{r removed-plot-rate, fig.height = removed_fig_height, fig.width = 11}
+plotRemovalRate(removed_counts, stage_counts, title = "Removal rate by source", subtitle = wc$prefix)
+```
+
+The tables below break down the transcripts removed by each step by reason. Reasons of every removal, by step:
+
++ **02**: the chromosome and strand filter keeps the transcripts on chromosomes 1-22, X and Y with a defined strand.
++ **03**: the reason given by `pigeon filter` (intra-priming, low coverage or non-canonical junctions, RT switching...), from the most to the least common.
++ **04**: the first criterion of the ORF filter preset the transcript fails. `S04b-ORF_Filtration.R` applies them all at once, so the order only decides which reason a transcript gets. *Not in reference* goes first, as they have no reference biotypes, followed by the reference gene biotype, the reference transcript biotype, the ORFannotate class and the structural category.
++ **05**: *Merged (identical after truncation)* when the truncated window of the transcript covers the same exonic bases as the window of another transcript of the same gene. Of each identical pair, `txendcutr` keeps the transcript that comes later in its input, so which source leaves the stage depends on the order of the transcripts. *Not in any bin* for the transcripts the truncation could not place in any bin.
+
+```{r reasons-table, echo = FALSE}
+## Reasons in the order they are checked (02, 04 and 05), and pigeon's from the
+## most to the least common
+reason_levels <- unique(c(
+  "Non-canonical chromosome", "No strand", "Other",
+  names(sort(table(removed$reason[removed$step == "03"]), decreasing = TRUE)),
+  unname(criterion_labels), "Not explained by the criteria",
+  "Merged (identical after truncation)", "Not in any bin"
+))
+
+reason_groups <- stage_info %>%
+  dplyr::filter(step %in% c("02", "03", "04")) %>%
+  dplyr::mutate(group = dplyr::if_else(
+    is.na(orf_filter), 
+    removal_label,
+    paste0(removal_label, " | ", filter_tab_labels[orf_filter]))) %>%
+  dplyr::arrange(step, match(orf_filter, orf_filters)) %>%
+  dplyr::select(stage_id, group)
+
+reasons_tbl <- removed %>%
+  dplyr::mutate(
+    source = factor(source, levels = source_levels),
+    reason = factor(reason, levels = reason_levels)) %>%
+  dplyr::inner_join(reason_groups, by = "stage_id") %>%
+  dplyr::mutate(group = factor(group, levels = unique(reason_groups$group))) %>%
+  countBySource(group, reason, percent = FALSE) %>%
+  dplyr::arrange(group, reason)
+
+reasons_kbl <- reasons_tbl %>%
+  dplyr::select(-group) %>%
+  dplyr::rename(Reason = reason) %>%
+  renderTable(style = "md", align = c("l", rep("r", ncol(.) - 1)),
+              caption = sprintf("Transcripts removed by steps 02 to 04 of %s, by reason and source.",
+                                wc$prefix))
+
+for(g in levels(droplevels(reasons_tbl$group))){
+  rows <- which(reasons_tbl$group == g)
+  reasons_kbl <- kableExtra::pack_rows(reasons_kbl, g, min(rows), max(rows), 
+                                       label_row_css = "background-color: #CCC; color: #fff;")
+}
+
+reasons_kbl
+```
+
+The following table is specific to the transcripts removed during the truncation process. It is important to remember that transcripts are still being considered as bin members, but they are not employed during the pseudoalignment.
+
+```{r reasons-table-05, echo = FALSE}
+## One group per ORF filter, and one row per truncation and reason
+reasons_05_tbl <- removed %>%
+  dplyr::filter(step == "05") %>%
+  dplyr::left_join(stage_info %>% dplyr::select(stage_id, endome), by = "stage_id") %>%
+  dplyr::mutate(source = factor(source, levels = source_levels),
+                reason = factor(reason, levels = reason_levels),
+                endome = factor(endome, levels = endomes)) %>%
+  countBySource(endome, reason, percent = FALSE) %>%
+  dplyr::arrange(endome, reason) %>%
+  dplyr::mutate(endome = as.character(endome)) %>%
+  dplyr::left_join(
+    endome_info %>% 
+      dplyr::select(endome, orf_filter, txEnd_label, width_label), 
+    by = "endome")
+
+reasons_05_kbl <- reasons_05_tbl %>%
+  dplyr::select(`Truncation site` = txEnd_label, 
+                Width = width_label, 
+                Reason = reason,
+                dplyr::any_of(source_levels), 
+                Total) %>%
+  renderTable(style = "md", align = c("l", "l", "l", rep("r", ncol(.) - 3)),
+              caption = sprintf("Transcripts removed by the truncation (05) of each ENDome of %s, by reason and source.", wc$prefix))
+
+for(f in orf_filters){
+  rows <- which(reasons_05_tbl$orf_filter == f)
+  if(length(rows) == 0) next
+  reasons_05_kbl <- kableExtra::pack_rows(
+    reasons_05_kbl, paste("ORF filter:", filter_tab_labels[[f]]), min(rows), max(rows),
+    label_row_css = "background-color: #CCC; color: #fff;")
+}
+
+reasons_05_kbl
+```
+
+# Effect of Pigeon Artifact Removal {.spacer #artifact-removal}
+
+A long-read assembly also contains transcripts that are artifacts of the library preparation and sequencing, not real isoforms. Left in, these transcripts would reach the ENDome as false ends. So, before the ORF filter (step 03), we classify every transcript of the assembly (02) with pigeon, the PacBio reimplementation of the SQANTI3 classification and filter, and remove the likely artifacts:
+
++ **`pigeon classify`** compares every transcript with the reference annotation and gives it a structural category, which is one of full-splice match (FSM), incomplete-splice match (ISM), novel in catalog (NIC), novel not in catalog (NNC), genic, antisense, intergenic or fusion.
+
++ **`pigeon filter`** removes the likely artifacts, with its default rules:
+  + **Intra-priming**: the genomic sequence downstream of the 3' end is A-rich (≥ 60% A in the 20 nt window, or a run of ≥ 6 A), unless the end is within 50 nt of an annotated 3' end.
+  + **RT switching**: a junction that looks like a template switch of the reverse transcriptase.
+  + **Low coverage / non-canonical**: non-canonical junctions without enough read support. The pipeline gives pigeon no junction coverage, so in practice most of the transcripts removed under this label are mono-exonic transcripts that are not full-splice matches.
+  
+Reference transcripts are also filtered by Pigeon.
+
+```{r pigeon-summary, echo = FALSE, results = "asis"}
+ref_sources <- c("Reference", "Alt. 5' end", "Alt. 3' end", "Alt. both ends")
+pigeon_removed <- pigeon_tbl %>% dplyr::filter(!kept)
+
+if(skip_pigeon_filter){
+  cat("**The pigeon filter was skipped for this transcriptome**, so no transcript is removed in this step. The structural categories below are still the ones given by `pigeon classify`.\n\n")
+}else{
+  reason_n <- pigeon_removed %>%
+    dplyr::count(reason = dplyr::coalesce(reason, "Not in the pigeon reasons"), sort = TRUE)
+  
+  cat(
+    sprintf(
+      "In %s, pigeon removed **%s of the %s transcripts** of the assembly (%s), split by reason into %s. This includes %s of the %s novel transcripts (%s) and %s of the %s reference transcripts with any ends (%s).\n\n",
+      wc$prefix,
+      fmtInt(nrow(pigeon_removed)), 
+      fmtInt(nrow(pigeon_tbl)), 
+      fmtPct(nrow(pigeon_removed) / nrow(pigeon_tbl), 1),
+      paste(sprintf("%s %s", fmtInt(reason_n$n), reason_n$reason), collapse = ", "),
+      fmtInt(sum(pigeon_removed$source == "Novel", na.rm = TRUE)), 
+      fmtInt(sum(pigeon_tbl$source == "Novel", na.rm = TRUE)),
+      fmtPct(mean(!pigeon_tbl$kept[pigeon_tbl$source %in% "Novel"]), 1),
+      fmtInt(sum(pigeon_removed$source %in% ref_sources)), 
+      fmtInt(sum(pigeon_tbl$source %in% ref_sources)),
+      fmtPct(mean(!pigeon_tbl$kept[pigeon_tbl$source %in% ref_sources]), 1)))
+}
+```
+
+The figure below shows the share of each structural category within each source, before and after the pigeon filter. By construction, almost every reference transcript is a full-splice match (FSM), and the novel transcripts carry the other categories.
+
+```{r pigeon-categories-plot, fig.height = 7, fig.width = 11}
+dplyr::bind_rows(
+  pigeon_tbl %>% dplyr::mutate(stage = "Before Pigeon removal"),
+  pigeon_tbl %>% dplyr::filter(kept) %>% dplyr::mutate(stage = "After Pigeon removal")
+) %>%
+  dplyr::filter(!is.na(source)) %>%
+  dplyr::mutate(stage = factor(stage, levels = c("Before Pigeon removal", "After Pigeon removal"))) %>%
+  plotCategoriesBySource(title = "Pigeon structural categories by source", subtitle = wc$prefix)
+```
+
+The same data as removal rates. Each cell gives the transcripts of a structural category (row) and source (column) that pigeon removed, with the share removed in brackets. The *Total* column adds up every source, so you can see which categories pigeon targets.
+
+```{r pigeon-category-table, echo = FALSE}
+pigeon_cat_tbl <- pigeon_tbl %>%
+  dplyr::filter(!is.na(source)) %>%
+  dplyr::group_by(category, source) %>%
+  dplyr::summarise(n = dplyr::n(), removed = sum(!kept), .groups = "drop") %>%
+  dplyr::mutate(value = dplyr::if_else(
+    n > 0, 
+    sprintf("%s / %s (%s)", fmtInt(removed), fmtInt(n), fmtPct(removed / n, 1)), 
+    "")) %>%
+  dplyr::select(category, source, value) %>%
+  dplyr::arrange(source) %>%
+  tidyr::pivot_wider(names_from = source, values_from = value, values_fill = "") %>%
+  dplyr::left_join(
+    pigeon_tbl %>% 
+      dplyr::group_by(category) %>%
+      dplyr::summarise(Total = sprintf("%s / %s (%s)", 
+                                       fmtInt(sum(!kept)), 
+                                       fmtInt(dplyr::n()), 
+                                       fmtPct(mean(!kept), 1))),
+    by = "category") %>%
+  dplyr::arrange(category) %>%
+  dplyr::rename(Category = category)
+
+pigeon_cat_tbl %>%
+  renderTable(
+    style = "md", align = c("l", rep("r", ncol(.) - 1)),
+    caption = sprintf("Transcripts removed by pigeon / classified (%% removed), by structural category and source of %s.", wc$prefix))
+```
+
+This graph shows the reason pigeon gave for each transcript it removed, split by source.
+
+```{r pigeon-reasons-plot, fig.height = 4, fig.width = 10}
+if(nrow(pigeon_reasons) > 0){
+  pigeon_tbl %>%
+    dplyr::filter(!kept, !is.na(source)) %>%
+    dplyr::mutate(reason = dplyr::coalesce(reason, "Not in the pigeon reasons")) %>%
+    dplyr::count(reason, source) %>%
+    ggplot(aes(x = n, y = forcats::fct_reorder(reason, n, .fun = sum), fill = source)) +
+    geom_col(width = 0.7, colour = "grey25", linewidth = 0.2) +
+    scale_fill_manual(values = source_palette, drop = TRUE) +
+    scale_x_continuous(labels = scales::label_comma(), expand = expansion(mult = c(0, 0.05))) +
+    labs(x = "Transcripts removed", y = NULL, 
+         fill = "Source", 
+         title = "Pigeon removal reasons", subtitle = wc$prefix) +
+    theme_endome(legend_pos = "top", base_size = 11) +
+    theme(panel.grid.major.y = element_blank())
+}
+```
+
+# ORF filtration {.spacer #orf-filtration `r filter_tab_class`}
+
+The ENDome describes the ends of protein-coding isoforms, so the transcripts kept by pigeon go through an ORF filter before they are truncated. It works in two steps:
+
++ **ORF prediction and categorization (S04a)**: ORFannotate predicts the best ORF of every transcript (with CPAT) and calls the transcript *coding* when the coding probability of that ORF is ≥ 0.364, the default cutoff for human. Each transcript is then linked to the reference by its structure. The full-splice matches of pigeon are *reference isoforms*, and they carry the gene and transcript biotypes of their reference transcript.
+
++ **Filtering (S04b)**: each ORF filter preset keeps the transcripts that pass every one of its criteria:
+  + **Not in reference**: whether the transcript must be a reference isoform.
+  + **Reference gene biotype**: the biotype of its reference gene (e.g. `protein_coding`). Transcripts without a reference gene have none.
+  + **Reference transcript biotype**: the biotype of its reference transcript, only defined for reference isoforms.
+  + **ORFannotate class**: coding or noncoding.
+  + **Structural category**: the pigeon category.
+
+Each tab shows the structural categories for each source in the transcripts that reach the filter, followed by the transcripts it removed. 
+
+```{r orf-filter-functions}
+#' Structural categories by source
+#'
+#' @param f ORF filter preset
+plotOrfCategories <- function(f){
+  dplyr::bind_rows(
+    pigeon_tbl %>% 
+      dplyr::filter(kept) %>% 
+      dplyr::mutate(stage = "After Pigeon removal"),
+    pigeon_tbl %>% 
+      dplyr::filter(transcript_id %in% orf_filter_ids[[f]]) %>% 
+      dplyr::mutate(stage = "Kept by ORF Filter")
+  ) %>%
+    dplyr::filter(!is.na(source)) %>%
+    dplyr::mutate(stage = factor(stage, levels = c("After Pigeon removal", "Kept by ORF Filter"))) %>%
+    plotCategoriesBySource(
+      title = sprintf("Structural categories by source | %s", filter_tab_labels[[f]]),
+      subtitle = wc$prefix)
+}
+
+#' Transcripts removed by the ORF filter
+#'
+#' @param f ORF filter preset
+tableOrfReasons <- function(f, label = NULL){
+  orf_removed <- removed %>%
+    dplyr::filter(stage_id == paste0("s04.", f)) %>%
+    dplyr::mutate(source = factor(source, levels = source_levels),
+                  detail = dplyr::coalesce(detail, ""))
+  
+  if(nrow(orf_removed) == 0){
+    cat("The ORF filter removed no transcript.\n\n")
+    return(NULL)
+  }
+  
+  orf_tbl <- orf_removed %>%
+    countBySource(reason, detail) %>%
+    dplyr::mutate(n_total = as.numeric(gsub(",", "", Total))) %>%
+    dplyr::group_by(reason) %>%
+    dplyr::mutate(n_reason = sum(n_total)) %>%
+    dplyr::ungroup() %>%
+    dplyr::arrange(dplyr::desc(n_reason), reason, dplyr::desc(n_total)) %>%
+    dplyr::select(-n_total, -n_reason)
+  
+  orf_kbl <- orf_tbl %>%
+    dplyr::select(-reason) %>%
+    dplyr::rename(Value = detail) %>%
+    renderTable(
+      style = "md", align = c("l", rep("r", ncol(.) - 1)),
+      label = label,
+      caption = sprintf(
+        "Transcripts removed by the %s ORF filter, by first failing criterion, value and source. Percentages are within each row.",
+        filter_tab_labels[[f]]))
+  
+  for(r in unique(orf_tbl$reason)){
+    rows <- which(orf_tbl$reason == r)
+    orf_kbl <- kableExtra::pack_rows(orf_kbl, r, min(rows), max(rows), 
+                                     label_row_css = "background-color: #CCC; color: #fff;")
+  }
+  
+  orf_kbl
+}
+```
+
+```{r orf-filter-tabs, results = "asis", echo = FALSE, fig.height = 7, fig.width = 11}
+## One tab per ORF filter
+renderTabsetByFilter(function(f){
+  n_in <- length(pigeon_kept_ids)
+  n_kept <- length(orf_filter_ids[[f]])
+  cat(sprintf("The %s filter kept **%s of the %s transcripts** that reached it (%s).\n\n",
+              filter_tab_labels[[f]], fmtInt(n_kept), fmtInt(n_in), fmtPct(n_kept / n_in, 1)))
+  
+  print(plotOrfCategories(f))
+  cat("\n\n")
+  tableOrfReasons(f, label = paste0("orf-reasons-", gsub("_", "-", f)))
+}, level = 2)
+```
+
+# Isopedia support {.spacer #isopedia-results}
+
+This section tests whether the transcripts that reach the ENDome are found in other long-read data with Isopedia. For the transcripts available prior to Pigeon filtering, it counts how many are detected in the public long-read samples of the index, and checks whether the reads support their ends. The metrics, the index and their caveats are in the [Methods](#isopedia-support). 
+
+A transcript without support is not necessarily an artifact. The index lacks some tissues (e.g. substantia nigra) and conditions (e.g. Parkinson's disease), and most of its libraries are 5'-truncated. 
+```{r isopedia-summary, echo = FALSE, results = "asis"}
+iso_ref_sources <- c("Reference", "Alt. 5' end", "Alt. 3' end", "Alt. both ends")
+cat(sprintf("Of the %s transcripts of the assembly (02), **%s are detected** (%s) in at least %s of the %s samples of the index. That is %s of the reference transcripts with any ends and %s of the novel ones.\n\n",
+            fmtInt(nrow(iso_02)), fmtInt(sum(iso_02$detected)), fmtPct(mean(iso_02$detected)),
+            iso_settings$min_samples, fmtInt(nrow(iso_samples)),
+            fmtPct(mean(iso_02$detected[iso_02$source %in% iso_ref_sources])),
+            fmtPct(mean(iso_02$detected[iso_02$source %in% "Novel"]))))
+```
+
+## Detection along the pipeline
+
+Share of the transcripts of each source in every stage that Isopedia detects. Every stage is read from the same 02 query, so a stage gains support only by keeping the supported transcripts and dropping the others. The alternative ends are detected through the reads of their reference transcript.
+
+```{r}
+#' Heatmap of detected transcripts
+#'
+#' @param support_counts Transcripts and detected transcripts per stage and source
+plotSupportRate <- function(support_counts, title = NULL, subtitle = NULL){
+  rows <- stageRows("isopedia_label")
+
+  # Detection rate of each stage and source
+  df <- support_counts %>%
+    dplyr::filter(n > 0) %>%
+    dplyr::inner_join(rows, by = "stage_id") %>%
+    dplyr::mutate(label = sprintf("%s\n(%s)", fmtPct(rate, 0.1), fmtInt(n_detected)))
+
+  # Layers shared by the top and bottom plots
+  tile_layers <- list(
+    geom_tile(color = "black", linewidth = 0.25),
+    geom_text(aes(label = label, colour = rate < 0.35),
+              size = 2.8, lineheight = 0.9, show.legend = FALSE),
+    viridis::scale_fill_viridis(
+      option = "mako", begin = 0.2, end = 1, direction = 1,
+      labels = scales::percent, limits = c(0, 1)),
+    scale_colour_manual(values = c(`FALSE` = "black", `TRUE` = "white")),
+    scale_y_discrete(expand = 0),
+    scale_x_discrete(expand = 0, drop = TRUE),
+    labs(x = NULL, y = NULL, fill = "Detected"),
+    guides(fill = guide_colorbar(
+      barheight = unit(45, "mm"), barwidth = unit(6, "mm"),
+      frame.colour = "black",
+      theme = theme(legend.ticks = element_line(linewidth = 0.6, color = "black"))
+    )),
+    theme_endome(legend_pos = "right", base_size = 11),
+    theme(panel.grid.major = element_blank(), axis.ticks = element_blank(),
+          panel.background = element_rect(fill = "white", colour = NA),
+          strip.text.y = element_text(angle = 0))
+  )
+
+  # Top Plot
+  top_plot <- df %>%
+    dplyr::filter(y_facet == "Initial Steps") %>%
+    ggplot(aes(x = source, y = y, fill = rate)) +
+    tile_layers +
+    facet_grid(cols = vars(y_facet))
+
+  # Bottom Plot
+  bottom_plot <- df %>%
+    dplyr::filter(y_facet == "By ORF Filter") %>%
+    ggplot(aes(x = source, y = y, fill = rate)) +
+    tile_layers +
+    facet_grid(orf_filter_label ~ y_facet, scales = "free_y", space = "free_y")
+
+  # Merge plots
+  mergeStagePlots(top_plot, bottom_plot, rows, title = title, subtitle = subtitle, legend_pos = "right")
+}
+
+## Detected transcripts per stage and source
+support_counts <- iso_members %>%
+  dplyr::mutate(source = factor(source, levels = source_levels)) %>%
+  dplyr::group_by(stage_id, source) %>%
+  dplyr::summarise(n = dplyr::n(), n_detected = sum(detected, na.rm = TRUE), .groups = "drop") %>%
+  dplyr::mutate(rate = n_detected / n)
+
+## Height of the figure: one row per stage from 02 on
+support_fig_height <- stageFigHeight(stageRows("isopedia_label"))
+```
+
+```{r isopedia-support-plot, fig.height = support_fig_height, fig.width = 11}
+plotSupportRate(support_counts, 
+                title = "Isopedia detection by source",
+                subtitle = sprintf("%s | FSM reads in at least %s samples of the index", 
+                                   wc$prefix, iso_settings$min_samples))
+```
+
+The same results in table format, with the transcripts detected and their share of the transcripts of the source in the stage:
+
+```{r isopedia-support-table, echo = FALSE}
+## Detected transcripts per stage and source, and the total of every stage
+support_long <- support_counts %>%
+  dplyr::filter(n > 0)
+
+support_total <- support_long %>%
+  dplyr::group_by(stage_id) %>%
+  dplyr::summarise(source = "Total", n = sum(n), n_detected = sum(n_detected), .groups = "drop")
+
+support_tbl <- dplyr::bind_rows(support_long, support_total) %>%
+  dplyr::mutate(value = sprintf("%s (%s)", fmtInt(n_detected), fmtPct(n_detected / n)),
+                source = factor(source, levels = c(source_levels, "Total"))) %>%
+  dplyr::arrange(source) %>%
+  dplyr::select(stage_id, source, value) %>%
+  tidyr::pivot_wider(names_from = source, values_from = value, values_fill = "") %>%
+  dplyr::right_join(
+    stage_info %>% 
+      dplyr::filter(!is.na(isopedia_label)) %>% 
+      dplyr::select(stage_id, isopedia_label, orf_filter), 
+    by = "stage_id") %>%
+  dplyr::mutate(
+    group = dplyr::if_else(
+      is.na(orf_filter), 
+      "Initial Steps", 
+      paste("ORF filter:", filter_tab_labels[orf_filter])),
+    group = factor(group, levels = c("Initial Steps", 
+                                     paste("ORF filter:", filter_tab_labels[orf_filters])))
+  ) %>%
+  dplyr::arrange(group, match(stage_id, stage_info$stage_id)) %>%
+  dplyr::rename(Stage = isopedia_label) %>%
+  dplyr::relocate(Stage)
+
+support_kbl <- support_tbl %>%
+  dplyr::select(-stage_id, -orf_filter, -group) %>%
+  renderTable(
+    style = "md", align = c("l", rep("r", ncol(.) - 1)),
+    caption = sprintf("Transcripts detected by Isopedia per stage and source of %s (FSM reads in at least %s samples of the index).", wc$prefix, iso_settings$min_samples))
+
+for(g in levels(support_tbl$group)){
+  rows <- which(support_tbl$group == g)
+  support_kbl <- kableExtra::pack_rows(support_kbl, g, min(rows), max(rows), 
+                                       label_row_css = "background-color: #CCC; color: #fff;")
+}
+
+support_kbl
+```
+
+## Detection recurrence
+
+A transcript is detected when at least `r iso_settings$min_samples` samples of the index have FSM reads of it. The figure shows the share of each source with FSM reads in at least *k* samples of the index, for *k* from 1 to `r fmtInt(min(500, nrow(iso_samples)))`. The dashed line is the detection threshold, so the values on it are the detected shares of the section above. A curve that stays high as *k* grows means the transcripts of that source are seen across many samples, while a curve that drops quickly means that most of them are seen in only a few.
+
+In isomatch assemblies (`iso_*`), a reference transcript only gets alternative-end versions when reads of the dataset match its intron chain, so these chains are expressed by construction and are detected almost always. *Reference*, instead, holds every transcript of the reference annotation, whether it is expressed or not.
+
+```{r isopedia-mono-exon, echo = FALSE, results = "asis"}
+iso_mono <- iso_02 %>% dplyr::filter(mono_exon)
+cat(
+  sprintf(
+    "Mono-exon transcripts have no intron chain, so Isopedia counts as FSM reads any unspliced read with both ends within %s bp of the ends of the transcript. Their detection is therefore weaker evidence than that of the multi-exon transcripts, and they are included in the curves below. Of the %s transcripts of the assembly (02), %s (%s) are mono-exon, and %s of them are detected, against %s of the multi-exon ones.\n\n",
+    iso_settings$mono_exon_wobble, 
+    fmtInt(nrow(iso_02)), 
+    fmtInt(nrow(iso_mono)), 
+    fmtPct(nrow(iso_mono) / nrow(iso_02)),
+    fmtPct(mean(iso_mono$detected)), 
+    fmtPct(mean(iso_02$detected[!iso_02$mono_exon]))))
+```
+
+```{r isopedia-recurrence-plot, fig.height = 4.5, fig.width = 9}
+k_values <- c(1, 2, 3, 5, 10, 20, 50, 100, 200, 500)
+k_values <- k_values[k_values <= nrow(iso_samples)]
+
+purrr::map(k_values, function(k){
+  iso_02 %>%
+    dplyr::group_by(source) %>%
+    dplyr::summarise(prop = mean(n_pos_fsm >= k), .groups = "drop") %>%
+    dplyr::mutate(k = k)
+}) %>%
+  dplyr::bind_rows() %>%
+  ggplot(aes(x = k, y = prop, colour = source)) +
+  geom_vline(xintercept = iso_settings$min_samples, linetype = "dashed", colour = "grey40") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_log10(breaks = k_values) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  scale_colour_manual(values = source_palette, drop = TRUE) +
+  labs(x = "Samples with FSM reads (at least)", y = "Transcripts [%]", 
+       colour = "Source",
+       title = "Detection recurrence", 
+       subtitle = sprintf("%s", wc$prefix)) +
+  theme_endome(legend_pos = "right", base_size = 11)
+```
+
+## Most supported novel transcripts
+
+The `r fmtInt(n_top_table)` novel transcripts of the assembly detected in the most samples of the index. They are the novel isoforms with the most independent evidence.
+
+```{r isopedia-top-novel, echo = FALSE}
+iso_02 %>%
+  dplyr::filter(source %in% "Novel", detected) %>%
+  dplyr::arrange(dplyr::desc(n_pos_fsm), dplyr::desc(fsm)) %>%
+  dplyr::slice_head(n = n_top_table) %>%
+  dplyr::left_join(dplyr::distinct(assembly_tx, transcript_id, gene_name), by = "transcript_id") %>%
+  dplyr::transmute(
+    Transcript = transcript_id, 
+    Gene = dplyr::coalesce(gene_name, gene_id),
+    Locus = sprintf("%s:%s-%s(%s)", chrom, start, end, strand),
+    Exons = exon_count, Length = tx_length,
+    `Positive samples` = n_pos_fsm,
+    `Positive samples (TSS + TES)` = if(tight_available) n_pos_fsm_tss_tes else NA_integer_,
+    `FSM reads` = fsm,
+    `Mean CPM` = signif(cpm_fsm_mean, 3), `Max CPM` = signif(cpm_fsm_max, 3),
+  ) %>%
+  renderTable(
+    style = "html", pageLength = 10, filter = "top",
+    caption = sprintf("Novel transcripts of %s with the most Isopedia support.", wc$prefix))
+```
+
+## Tighter detection threshold {#isopedia-tighter-detection}
+
+Isopedia detects a transcript from the reads that match its intron chain regardless of their ends. A transcript with alternative ends therefore takes the detection of its reference transcript. The tighter detection asks whether the transcript was seen as a whole. It only counts the FSM reads whose 5' end lies within `r iso_settings$tss_wob` bp of the TSS of the transcript and whose 3' end lies within `r iso_settings$tes_wob` bp of its TES (`RC_FSM_JC_TSS_TES`), with the same thresholds as the main detection.
+
+```{r isopedia-tight-missing, echo = FALSE, results = "asis"}
+if(!tight_available){
+  cat("**The Isopedia summary has no end-aware detection columns** (`detected_tss_tes` and `n_pos_fsm_tss_tes`). Rerun the `isopedia_summary` rule with `S02c-Isopedia_Summary.R` v1.4 to fill this section.\n\n")
+}
+```
+
+```{r isopedia-tight-table, echo = FALSE, eval = tight_available}
+iso_02 %>%
+  dplyr::bind_rows(dplyr::mutate(iso_02, source = "Total")) %>%
+  dplyr::mutate(source = factor(source, levels = c(source_levels, "Total"))) %>%
+  dplyr::group_by(source) %>%
+  dplyr::summarise(
+    Transcripts = fmtInt(dplyr::n()),
+    `Isopedia (FSM)` = sprintf("%s (%s)", fmtInt(sum(detected)), fmtPct(mean(detected))),
+    `Tighter (FSM + TSS + TES)` = sprintf("%s (%s)", 
+                                          fmtInt(sum(detected_tss_tes)),
+                                          fmtPct(mean(detected_tss_tes))),
+    .groups = "drop") %>%
+  dplyr::rename(Source = source) %>%
+  renderTable(
+    style = "md", align = c("l", rep("r", ncol(.) - 1)),
+    caption = sprintf("Transcripts of the assembly (02) of %s detected by Isopedia and by the tighter detection (at least %s samples of the index), by source.",
+                      wc$prefix, iso_settings$min_samples))
+```
+
+The figure repeats the [detection along the pipeline](#detection-along-the-pipeline) with the tighter detection.
+
+```{r isopedia-tight-plot, fig.height = support_fig_height, fig.width = 11, eval = tight_available}
+tight_counts <- stage_members %>%
+  dplyr::filter(stage_id != "input") %>%
+  dplyr::left_join(
+    iso_tx %>% 
+      dplyr::select(transcript_id, detected_tss_tes), 
+    by = "transcript_id") %>%
+  dplyr::mutate(source = factor(source, levels = source_levels)) %>%
+  dplyr::group_by(stage_id, source) %>%
+  dplyr::summarise(
+    n = dplyr::n(), 
+    n_detected = sum(detected_tss_tes, na.rm = TRUE), 
+    .groups = "drop") %>%
+  dplyr::mutate(rate = n_detected / n)
+
+plotSupportRate(
+  tight_counts, 
+  title = "Tighter Isopedia detection by source",
+  subtitle = sprintf("%s", wc$prefix))
+```
+
+The recurrence of the tighter detection follows the [detection recurrence](#detection-recurrence), but only counts the samples with FSM reads that match both ends of the transcript.
+
+```{r isopedia-tight-recurrence-plot, fig.height = 4.5, fig.width = 9, eval = tight_available}
+tight_k <- c(1, 2, 3, 5, 10, 20, 50, 100, 200, 500)
+tight_k <- tight_k[tight_k <= nrow(iso_samples)]
+
+purrr::map(tight_k, function(k){
+  iso_02 %>%
+    dplyr::group_by(source) %>%
+    dplyr::summarise(prop = mean(n_pos_fsm_tss_tes >= k), .groups = "drop") %>%
+    dplyr::mutate(k = k)
+}) %>%
+  dplyr::bind_rows() %>%
+  ggplot(aes(x = k, y = prop, colour = source)) +
+  geom_vline(xintercept = iso_settings$min_samples, linetype = "dashed", colour = "grey40") +
+  geom_line(linewidth = 0.8) +
+  geom_point(size = 2) +
+  scale_x_log10(breaks = tight_k) +
+  scale_y_continuous(labels = scales::percent, limits = c(0, 1)) +
+  scale_colour_manual(values = source_palette, drop = TRUE) +
+  labs(x = "Samples with FSM reads that match both ends", 
+       y = "Transcripts [%]", colour = "Source",
+       title = "Detection recurrence, tighter detection",
+       subtitle = sprintf("%s ", wc$prefix)) +
+  theme_endome(legend_pos = "right", base_size = 11)
+```
+
+# Window content {.spacer #window-content}
+
+Each window keeps the first (5') or last (3') `w` nt of its transcript, so what it contains depends on the width and on the length of the UTR. A window that reaches the CDS includes the start or stop codon, which ties the measured end to the N- or C-terminus of the protein. A window that spans a junction also carries part of the splicing pattern of the transcript. The figure shows the share of each class in every ENDome, as defined in the [Methods](#truncated-endomes).
+
+```{r window-content-data}
+## Windows of every ENDome in each content class
+content_counts <- window_tbl %>%
+  dplyr::count(endome, content) %>%
+  dplyr::group_by(endome) %>%
+  dplyr::mutate(prop = n / sum(n), n_windows = sum(n)) %>%
+  dplyr::ungroup() %>%
+  dplyr::left_join(
+    endome_info %>% 
+      dplyr::select(endome, orf_filter_label, short_label), 
+    by = "endome") %>%
+  dplyr::mutate(
+    y = sprintf("%s\n(n = %s)", short_label, fmtInt(n_windows)),
+    y = factor(y, levels = rev(unique(y[order(match(endome, endome_info$endome))]))),
+    orf_filter_label = factor(orf_filter_label, levels = unique(endome_info$orf_filter_label))
+  )
+
+endome_fig_height <- 1.8 + 0.6 * nrow(endome_info) + 0.3 * dplyr::n_distinct(endome_info$orf_filter)
+```
+
+```{r window-content-plot, fig.height = endome_fig_height, fig.width = 11}
+content_counts %>%
+  ggplot(aes(x = prop, y = y, fill = content)) +
+  geom_col(width = 0.75, colour = "grey25", linewidth = 0.2, 
+           position = position_stack(reverse = TRUE)) +
+  geom_text(aes(label = ifelse(prop >= 0.05, fmtPct(prop, 1), "")),
+            position = position_stack(vjust = 0.5, reverse = TRUE), size = 2.8) +
+  scale_fill_manual(values = content_palette, drop = TRUE) +
+  scale_x_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0))) +
+  facet_grid(orf_filter_label ~ ., scales = "free_y", space = "free_y") +
+  labs(x = "Windows", y = NULL, 
+       fill = "Window content", 
+       title = "Window content by ENDome", subtitle = wc$prefix) +
+  theme_endome(legend_pos = "right", base_size = 11) +
+  theme(panel.grid.major.y = element_blank(), strip.text.y = element_text(angle = 0))
+```
+
+The following table presents the same results split by source:
+
+```{r window-content-table, echo = FALSE}
+content_tbl <- window_tbl %>%
+  dplyr::group_by(endome, source) %>%
+  dplyr::summarise(
+    Windows = dplyr::n(),
+    `UTR only` = mean(grepl("^UTR only", content)),
+    `Reaches the CDS` = mean(grepl("^Reaches the CDS", content)),
+    Spliced = mean(n_exons > 1),
+    .groups = "drop") %>%
+  dplyr::arrange(match(endome, endome_info$endome), source) %>%
+  dplyr::mutate(dplyr::across(c(`UTR only`, `Reaches the CDS`, Spliced), fmtPct),
+                dplyr::across(c(Windows), fmtInt))
+
+content_kbl <- content_tbl %>%
+  dplyr::select(-endome) %>%
+  dplyr::rename(Source = source) %>%
+  renderTable(
+    style = "md", align = c("l", rep("r", ncol(.) - 1)),
+    caption = sprintf(
+      "Window content by ENDome and source of %s. Shares of the windows of the source.", 
+      wc$prefix))
+
+for(e in endome_info$endome){
+  rows <- which(content_tbl$endome == e)
+  if(length(rows) > 0){
+    content_kbl <- kableExtra::pack_rows(
+      content_kbl, endome_info$label[endome_info$endome == e], min(rows), max(rows),
+      label_row_css = "background-color: #CCC; color: #fff;")
+  }
+}
+
+content_kbl
+```
+
+# End evidence {.spacer #end-evidence}
+
+This section checks the TSS and TES against independent end evidence, using `refTSS` peaks for the TSSs and `PolyASite` clusters for the TESs. Note that peaks are pooled from many tissues and cell lines, and they miss ends that are specific to some tissues, so an end without a peak is not necessarily wrong. The figure gives the share of the windows of every ENDome and source whose end lies within `r evidence_tolerance` bp of a peak, and how many windows there are.
+
+```{r}
+#' Heatmap of the windows whose measured end is supported by the end evidence
+#'
+#' @param window_tbl Windows of every ENDome, with their source and whether their end is supported
+plotEndEvidence <- function(window_tbl, title = NULL, subtitle = NULL){
+  window_tbl %>%
+    dplyr::group_by(endome, source) %>%
+    dplyr::summarise(
+      n = dplyr::n(), 
+      rate = mean(end_supported), 
+      .groups = "drop") %>%
+    dplyr::left_join(
+      endome_info %>% 
+        dplyr::select(endome, orf_filter_label, short_label), 
+      by = "endome") %>%
+    dplyr::mutate(
+      y = factor(short_label, levels = rev(unique(endome_info$short_label))),
+      orf_filter_label = factor(orf_filter_label, levels = unique(endome_info$orf_filter_label)),
+      label = sprintf("%s\n(%s)", fmtPct(rate, 0.1), fmtInt(n))
+    ) %>%
+    ggplot(aes(x = source, y = y, fill = rate)) +
+    geom_tile(color = "black", linewidth = 0.25) +
+    geom_text(aes(label = label, colour = rate < 0.35), 
+              size = 2.8, lineheight = 0.9, show.legend = FALSE) +
+    viridis::scale_fill_viridis(
+      option = "mako", begin = 0.2, end = 1, direction = 1,
+      labels = scales::percent, limits = c(0, 1)) +
+    scale_colour_manual(values = c(`FALSE` = "black", `TRUE` = "white")) +
+    scale_y_discrete(expand = c(0, 0)) +
+    scale_x_discrete(expand = c(0, 0), drop = TRUE) +
+    facet_grid(orf_filter_label ~ ., scales = "free_y", space = "free_y") +
+    labs(x = NULL, y = NULL, fill = "Supported", title = title, subtitle = subtitle) +
+    guides(fill = guide_colorbar(
+      barheight = unit(40, "mm"), barwidth = unit(6, "mm"),
+      frame.colour = "black",
+      theme = theme(legend.ticks = element_line(linewidth = 0.6, color = "black"))
+    )) +
+    theme_endome(legend_pos = "right", base_size = 11) +
+    theme(panel.grid.major = element_blank(), axis.ticks = element_blank(),
+          panel.background = element_rect(fill = "white", colour = NA),
+          strip.text.y = element_text(angle = 0))
+}
+```
+
+```{r end-evidence-plot, fig.height = endome_fig_height, fig.width = 10}
+plotEndEvidence(
+  window_tbl, 
+  title = "End evidence by ENDome and source",
+  subtitle = sprintf(
+    "%s | TSS of the 5' windows in refTSS peaks, TES of the 3' windows in PolyASite clusters (%s bp)",
+    wc$prefix, evidence_tolerance))
+```
+
+The same shares as a table, with the median distance of the ends to the nearest peak on the same strand:
+
+```{r end-evidence-table, echo = FALSE}
+evidence_tbl <- window_tbl %>%
+  dplyr::group_by(endome, source) %>%
+  dplyr::summarise(
+    value = sprintf(
+      "%s (%s bp)", 
+      fmtPct(mean(end_supported)), 
+      fmtInt(stats::median(end_distance, na.rm = TRUE))),
+    .groups = "drop") %>%
+  tidyr::pivot_wider(names_from = source, values_from = value, values_fill = "") %>%
+  dplyr::left_join(
+    endome_info %>% 
+      dplyr::select(endome, orf_filter_label, short_label), 
+    by = "endome") %>%
+  dplyr::arrange(match(endome, endome_info$endome))
+
+evidence_kbl <- evidence_tbl %>%
+  dplyr::select(ENDome = short_label, dplyr::any_of(source_levels)) %>%
+  renderTable(
+    style = "md", align = c("l", rep("r", ncol(.) - 1)),
+    caption = sprintf(
+      "Windows of %s whose measured end lies within %s bp of a refTSS peak (5') or PolyASite cluster (3'), by source, and the median distance to the nearest one.",
+      wc$prefix, evidence_tolerance))
+
+for(f in unique(evidence_tbl$orf_filter_label)){
+  rows <- which(evidence_tbl$orf_filter_label == f)
+  evidence_kbl <- kableExtra::pack_rows(
+    evidence_kbl, paste("ORF filter:", f), min(rows), max(rows),
+    label_row_css = "background-color: #CCC; color: #fff;")
+}
+
+evidence_kbl
+```
+
+# Overlap between the 5' and 3' ENDomes {.spacer #overlap-5p-3p}
+
+A 5' and a 3' ENDome of the same transcripts should measure different parts of them. Where a 5' window overlaps the windows of the 3' ENDome, reads from a 3' library can be counted on 5' features (and the reverse), and the two ends are not independent measures. This section compares every 5' ENDome with the 3' ENDomes of the same ORF filter in both directions, so the 5' windows are checked against the 3' ENDome and the 3' windows against the 5' ENDome. The strength and the overlap types are defined in the [Methods](#truncated-endomes).
+
+```{r overlap-5p-3p-note, echo = FALSE, results = "asis"}
+if(!has_pairs){
+  cat("**This section needs a 5' and a 3' ENDome of the same ORF filter** (`trunc_site: [\"3p\", \"5p\"]` in the configuration). The ENDomes of this transcriptome have a single truncation site, so it is skipped.\n\n")
+}
+```
+
+
+```{r overlap-5p-3p-functions}
+#' Overlap strength of the pairs of one ORF filter, in both directions
+#'
+#' @param df Windows of the pairs of one ORF filter, from pair_overlaps
+plotOverlapStrength <- function(df, title = NULL, subtitle = NULL){
+  df %>%
+    dplyr::count(pair, width_label, direction, strength) %>%
+    dplyr::group_by(pair, direction) %>%
+    dplyr::mutate(prop = n / sum(n), n_windows = sum(n)) %>%
+    dplyr::ungroup() %>%
+    dplyr::arrange(direction, match(pair, overlap_pairs$pair)) %>%
+    dplyr::mutate(
+      y = sprintf("%s\n(n = %s)", width_label, fmtInt(n_windows)),
+      y = factor(y, levels = rev(unique(y)))) %>%
+    ggplot(aes(x = prop, y = y, fill = strength)) +
+    geom_col(width = 0.75, colour = "grey25", linewidth = 0.2,
+             position = position_stack(reverse = TRUE)) +
+    geom_text(aes(label = ifelse(prop >= 0.04, fmtPct(prop, 1), ""),
+                  colour = strength %in% c("High", "Full")),
+              position = position_stack(vjust = 0.5, reverse = TRUE),
+              size = 2.8, show.legend = FALSE) +
+    scale_fill_manual(values = strength_palette, labels = strength_labels, drop = FALSE) +
+    scale_colour_manual(values = c(`FALSE` = "black", `TRUE` = "white")) +
+    scale_x_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.01))) +
+    facet_wrap(~ direction, ncol = 1, scales = "free_y") +
+    labs(x = "Windows", y = NULL, fill = "Overlap strength", title = title, subtitle = subtitle) +
+    theme_endome(legend_pos = "right", base_size = 11) +
+    theme(panel.grid.major.y = element_blank())
+}
+
+#' Share of the windows of every pair and direction in each 5% bin of overlap, by what they overlap
+#'
+#' @param df Windows, from pair_overlaps
+overlapBins <- function(df){
+  df %>%
+    dplyr::filter(strength != "None") %>%
+    dplyr::mutate(bin = pmin(ceiling(pct * 20), 20) / 20) %>%
+    dplyr::count(pair, direction, bin, type) %>%
+    dplyr::left_join(
+      df %>%
+        dplyr::count(pair, direction, name = "total"),
+      by = c("pair", "direction")) %>%
+    dplyr::mutate(prop = n / total)
+}
+
+#' Distribution of the overlap of the windows of one pair (5% bins), by what they overlap
+#'
+#' @param bins Bins of one pair, from overlapBins()
+plotOverlapDistribution <- function(bins, title = NULL, subtitle = NULL){
+  bins %>%
+    ggplot(aes(x = bin - 0.025, y = prop, fill = type)) +
+    geom_col(width = 0.05, colour = "grey25", linewidth = 0.2,
+             position = position_stack(reverse = TRUE)) +
+    scale_fill_manual(values = overlap_type_palette, drop = FALSE) +
+    scale_x_continuous(labels = scales::percent, breaks = seq(0, 1, 0.2), expand = c(0, 0)) +
+    scale_y_continuous(labels = scales::percent, expand = expansion(mult = c(0, 0.05))) +
+    facet_wrap(~ direction, nrow = 1) +
+    labs(x = "Share of the window covered by the other ENDome (5% bins)", 
+         y = "Windows (share of all windows)",
+         fill = "Overlap with", title = title, subtitle = subtitle) +
+    theme_endome(legend_pos = "right", base_size = 11) +
+    theme(panel.spacing.x = unit(1.5, "lines"))
+}
+```
+
+## Overlap strength {#overlap-strength `r overlap_filter_tab_class`}
+
+Each tab shows one ORF filter, with one bar per pair of a 5' and a 3' width in each direction.
+
+```{r overlap-5p-3p-strength, results = "asis", echo = FALSE, fig.height = overlap_fig_height, fig.width = 11}
+if(has_pairs){
+  renderTabset(
+    overlap_filters,
+    filter_tab_labels[overlap_filters],
+    function(f){
+      plotOverlapStrength(
+        pair_overlaps %>%
+          dplyr::filter(orf_filter == f),
+        title = "Overlap strength between the 5' and 3' ENDomes",
+        subtitle = sprintf("%s | %s", wc$prefix, filter_tab_labels[[f]]))
+    }, level = 3)
+}
+```
+
+## Overlap distribution {#overlap-distribution `r overlap_tab_class`}
+
+Each tab shows one pair, with the share of the windows at each level of overlap. The colour gives what each window overlaps, which is either the opposite window of its own transcript only, other isoforms of its gene, or other genes. Windows without overlap are left out.
+
+```{r overlap-5p-3p-distribution, results = "asis", echo = FALSE, fig.height = 4.8, fig.width = 11}
+if(has_pairs){
+  overlap_bins <- overlapBins(pair_overlaps)
+
+  renderTabset(
+    overlap_pairs$pair,
+    stats::setNames(overlap_pairs$tab_label, overlap_pairs$pair),
+    function(p){
+      plotOverlapDistribution(
+        overlap_bins %>%
+          dplyr::filter(pair == p),
+        title = "Overlap distribution between the 5' and 3' ENDomes",
+        subtitle = sprintf("%s | %s", wc$prefix, overlap_pairs$label[overlap_pairs$pair == p]))
+    }, level = 3)
+}
+```
+
+# Appendix {.spacer -}
+
+## Session information {-}
+
+<details>
+<summary>Show/hide</summary>
+
+```{r session-info, echo = FALSE}
+sessioninfo::session_info()
+```
+
+</details>

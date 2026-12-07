@@ -67,7 +67,7 @@ suppressWarnings(suppressMessages(library(DT)))
 #' @export
 renderTable <- function(df, style = "auto",
                         # --- shared settings
-                        caption = NULL, digits = 3, big.mark = ",", align = NULL, escape = TRUE, exclude_cols = NULL, 
+                        caption = NULL, label = NULL, digits = 3, big.mark = ",", align = NULL, escape = TRUE, exclude_cols = NULL, 
                         seed = NULL, random = FALSE, limit = NULL,
                         # --- DT settings
                         compact = TRUE, autoWidth = FALSE, pageLength = 10, order = list(), rownames = FALSE, dom = "ftipr",
@@ -165,7 +165,7 @@ renderTable <- function(df, style = "auto",
   theme <- match.arg(tolower(theme), c("bootstrap", "classic"))
   
   kable_object <- kableExtra::kbl(
-    df, format = fmt, caption = caption, align = align,
+    df, label = label, format = fmt, caption = caption, align = align,
     digits = if (is.null(digits)) getOption("digits") else digits,
     format.args = list(big.mark = big.mark),
     escape = escape,

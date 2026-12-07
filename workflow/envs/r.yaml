@@ -31,6 +31,8 @@ dependencies:
   - r-dt=0.34.0
   - r-ggridges=0.5.7
   - r-ggh4x=0.3.1
+  - r-patchwork=1.3.2
+  - r-viridis=0.6.5
 
   # Core Bioconductor infra (shared across all scripts)
   - bioconductor-biocgenerics

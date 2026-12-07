@@ -39,6 +39,7 @@ Rplots.pdf
 *_files/
 *_cache/
 workflow/scripts/*.html
+workflow/reports/*.html
 
 # ---- Local development (not part of the published pipeline) -------------------
 /claude_tmp/

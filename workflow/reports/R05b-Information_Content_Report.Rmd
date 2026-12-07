@@ -1,9 +1,9 @@
 ---
-title: ENDome Bin Characterization
+title: ENDome Information Content characterization
 subtitle: Bin Information Content across the ENDomes of a transcriptome
 author:
 - name: "Guillermo Rocamora Pérez"
-  affiliation: UCL / Cambridge - Version 3.0
+  affiliation: UCL / Cambridge - Version 3.1
 date: "`r format(Sys.time(), '%d %B %Y')`"
 output:
   bookdown::html_document2:
@@ -37,6 +37,9 @@ shhh({
 
 options(readr.show_progress = FALSE)
 options(readr.show_col_types = FALSE)
+
+## UTF-8 for the figures. Under a C locale, the PNG device prints symbols such as "≤" as "..."
+invisible(Sys.setlocale("LC_CTYPE", "C.UTF-8"))
 
 conflicted::conflict_prefer_all("dplyr", quiet = TRUE)
 conflicted::conflict_prefer_all("tidyr", quiet = TRUE)
@@ -91,57 +94,6 @@ $(document).on("shown.bs.tab", "a[data-toggle=\'tab\']", function () {
   if ($.fn.dataTable) $($.fn.dataTable.tables(true)).DataTable().columns.adjust();
 });
 </script>')
-
-theme_endome <- function(base_size = 11, legend_pos = "top"){
-  bs <- base_size
-
-  custom_theme <- theme_gray(base_size = bs) +
-    theme(
-      plot.title = element_text(size = bs * 1.27, face = "bold", hjust = 0, vjust = 1, margin = margin(b = bs/2)),
-      plot.subtitle = element_text(size = bs*0.82),
-      panel.border = element_rect(colour = "black", fill = NA, linewidth = 0.5),
-      panel.background = element_rect(fill = "#FBFBFB", color = NA),
-      axis.text.x = ggplot2::element_text(color = "black", size = bs*0.82, angle = 0, hjust = 0.5),
-      axis.text.y = ggplot2::element_text(color = "black", size = bs*0.82),
-      axis.title.x = ggplot2::element_text(face = "bold", size = bs, margin = margin(t = 5)),
-      axis.title.y = ggplot2::element_text(face = "bold", size = bs, margin = margin(r = 10)),
-      panel.grid.minor = element_blank(),
-      panel.grid.major.y = element_line(color = "#444444", linewidth = 0.05, linetype = 2, inherit.blank = TRUE),
-      panel.grid.major.x = element_line(color = "#888888", linewidth = 0.05, linetype = 1, inherit.blank = TRUE),
-      legend.title = element_text(size = bs * 1.09),
-      legend.text = element_text(size = bs * 0.82),
-      legend.position = legend_pos,
-      legend.key = element_rect(colour = "black", linewidth = 0.01),
-      legend.key.size = unit(bs*1.5, "pt"),
-      legend.key.spacing.y = unit(bs*0.15, "pt"),
-      legend.spacing.y = unit(bs*0.2, "pt"),
-      strip.text.x = element_text(color = "black", face = "bold", size = bs*0.82),
-      strip.background = element_rect(color = "black", linewidth = 0.5, linetype = "solid"),
-      strip.text.y = element_text(color = "black", face = "bold", size = bs*0.82),
-      plot.margin = margin(0.5, 0.5, 0.2, 0.5, "cm"),
-    )
-
-  if(legend_pos == "top.right"){
-    legend_top.right <- theme(
-      legend.position = "top",
-      legend.justification = "right",
-      legend.margin = margin(0, 0, 0, 0), # inside the legend box
-      legend.box.margin = margin(-bs*2.2, 0, 0, 0), # around the legend box
-      legend.box.spacing = unit(bs*0.5, "pt")
-    )
-    custom_theme <- custom_theme + legend_top.right
-  }else if(legend_pos == "inside.right"){
-    legend_inside.right <- theme(
-      legend.position = "inside",
-      legend.position.inside = c(1, 1),
-      legend.justification.inside = c(1, 1),
-      legend.background = element_rect(fill = NA, colour = NA),
-    )
-    custom_theme <- custom_theme + legend_inside.right
-  }
-
-  custom_theme
-}
 ```
 
 ```{r snakemake-preamble, echo = FALSE}
@@ -160,43 +112,46 @@ if(!exists("snakemake")){
       scriptdir = 'character')
   )
 
-  ## Test inputs, from the folder of the test_data rule (named after the prefix)
-  ## NULL in test_endomes renders every test.*.duckdb of the folder
+  ## Transcriptome and ENDomes to render
   repo_dir <- "~/RytenLab-Research/40-ENDome_generation"
-  test_dir <- file.path(repo_dir, "data/test_data/Wood.control.st_ref")
-  test_endomes <- NULL # e.g. c("ref_pc.w500.3p", "ref_pc.w500.5p")
+  res_dir <- file.path(repo_dir, "results/Wood")
+  prefix <- "Wood.control.iso_ref"
+  endomes <- c("pc_ref.w500.3p", "pc_ref.w300.5p", "pc_ref.w500.5p",
+               "pc_any.w500.3p", "pc_any.w300.5p", "pc_any.w500.5p")
 
-  test_duckdbs <- list.files(path.expand(test_dir), pattern = "^test\\..+\\.w[^.]+\\.[35]p\\.duckdb$", full.names = TRUE)
-  if(!is.null(test_endomes)){
-    test_duckdbs <- test_duckdbs[sub("^test\\.(.+)\\.duckdb$", "\\1", basename(test_duckdbs)) %in% test_endomes]
-  }
+  presets <- yaml::yaml.load(readr::read_file(file.path(repo_dir, "config/presets.yaml")))
 
   snakemake <- Snakemake(
     input = list(
-      duckdb = test_duckdbs
+      duckdb = file.path(res_dir, "05-Truncation/DuckDB", paste0(prefix, ".", endomes, ".duckdb"))
     ),
     output = list(
-      html = file.path(test_dir, "interactive.info_report.html")
+      html = file.path(res_dir, "05-Truncation/reports", paste0(prefix, ".info_report.html"))
     ),
     params = list(
-      merge_distance = 200,
-      protein_metric = "bsr_max",
-      length_scaling = "ratio",
-      member_weights = "uniform",
-      component_weights = list(
-        protein = 1.0,
-        cds_len = 0.1,
-        start_codon = 0.2,
-        stop_codon = 0.2,
-        nmd = 0.4)
+      merge_distance = presets$txendcutr_settings$default$merge_distance,
+      protein_metric = presets$scoring_settings$default$protein_metric,
+      length_scaling = presets$scoring_settings$default$length_scaling,
+      member_weights = presets$scoring_settings$default$member_weights,
+      component_weights = presets$scoring_settings$default$component_weights,
+      mmseqs2_settings = presets$mmseqs2_settings$default
     ),
     wildcards = list(
-      prefix = basename(test_dir)
+      dataset = "Wood",
+      prefix = prefix
     ),
     threads = 4,
     scriptdir = file.path(repo_dir, "workflow/reports")
   )
 }
+```
+
+```{r helper-library, echo = F}
+## Shared report helpers
+lib_dir <- path.expand(file.path(snakemake@scriptdir, "../lib"))
+if(!dir.exists(lib_dir)) lib_dir <- path.expand(file.path(snakemake@scriptdir, "lib"))
+source(file.path(lib_dir, "Phf-Reports.R"))
+source(file.path(lib_dir, "hf-notebooks.R"))
 ```
 
 # Introduction
@@ -213,9 +168,7 @@ Thus, a 3' or 5'-tagged read cannot distinguish between two isoforms whose ends 
 
 The **Bin Information Content** is the score that separates them. Every bin is assigned a number between $[0, 1]$ measuring how much information is preserved when its members are collapsed. In this context, `1` means that the members are functionally interchangeable at the resolution of the features we can measure, and values approaching `0` mean the bin is a mixture. As the metric stands right now, it is computed from the ORF and protein features of the member transcripts, aggregated over every within-bin transcript pair with *Gower's general coefficient* and *Rao's quadratic entropy*. More information regarding these in the [Methods](#methods) section.
 
-## How to read this report {-}
-
-An assembled transcriptome (dataset, sample group and assembly merge method) generates several ENDomes. They share the assembly and the all-vs-all protein search, and differ in three settings: i) the ORF filter (`orf_filter`, which transcripts enter the ENDome), ii) the length of the window kept by the truncation (`width`), and iii) the end that window is anchored to (`txEnd`). ENDomes with different ORF filters start from different transcript sets, so a difference in their bin counts is not only an effect of the truncation. Widths and truncation sites are best compared within the same ORF filter.
+Several ENDomes can be generated from the same assembled transcriptome. They all share the assembly but differ in three aspects: i) the ORF filter (`orf_filter`), ii) the length of the window kept by the truncation (`width`), and iii) the end that window is anchored to (`txEnd`). ENDomes with different ORF filters start from different transcript sets, so a difference in their bin counts is not only an effect of the truncation. Widths and truncation sites are best compared within the same ORF filter.
 
 The report aims to cover three questions:
 
@@ -235,7 +188,7 @@ params <- snakemake@params
 ## Tables and figures
 n_worst_bins <- 100 # rows of the tables in "Bin analysis"
 min_members_large <- 4 # smallest bin in "Least concordant large bins"
-min_merged_bins_gene <- 2 # merged bins a gene needs in "Specific genes"
+min_merged_bins_gene <- 2 # merged bins a gene needs in "Least concordant genes"
 max_size_median <- 20 # largest bin size in "Median by bin size"
 invariant_threshold <- 0.95 # share of the merged bins at 0 for a component to count as invariant
 
@@ -247,7 +200,7 @@ score_levels <- c(
 )
 
 ## Labels of the ORF filter presets (a preset not listed keeps its name)
-filter_labels <- c("pc_novel" = "All Coding", "ref_pc" = "PC in ref.")
+filter_labels <- default_filter_labels
 
 ## Colors
 score_palette <- stats::setNames(c("#2c7fb8", "#41b6c4", "#d95f0e"), unname(score_levels))
@@ -278,70 +231,11 @@ wc <- snakemake@wildcards
 
 ## Root of the repository
 main_path <- fs::path_abs(fs::path_expand(file.path(snakemake@scriptdir, "..", "..")))
-rel_to_main <- \(p, base = main_path) fs::path_rel(fs::path_abs(fs::path_expand(p)), base)
+rel_to_main <- \(p, base = main_path) relPath(p, base)
 
-#' ENDome of each DuckDB, read from <prefix>.<orf_filter>.w<width>.<txEnd>.duckdb
-#'
-#' @param path DuckDB paths
-#' @return The paths, named by their ENDome
-endomeFromPath <- function(path){
-  path <- unlist(path)
-  if(length(path) == 0) return(stats::setNames(character(0), character(0)))
-  endome <- sub("^.*\\.([^.]+\\.w[^.]+\\.[35]p)\\.duckdb$", "\\1", basename(path))
-  unparsed <- endome == basename(path)
-
-  if(any(unparsed)) stop("Cannot read the ENDome from: ", paste(path[unparsed], collapse = ", "), call. = FALSE)
-  stats::setNames(path.expand(path), endome)
-}
-
-#' Label of the width wildcard ("500 bp", "Full length" or as is)
-widthLabel <- function(width){
-  dplyr::case_when(
-    grepl("^[0-9]+$", width) ~ paste0(width, " bp"),
-    width == "full" ~ "Full length",
-    TRUE ~ width
-  )
-}
-
-#' Label of an ORF filter preset from filter_labels, or its name if it has none
-filterLabel <- function(orf_filter){
-  orf_filter <- as.character(orf_filter) # a factor would index by its level codes
-  dplyr::coalesce(unname(filter_labels[orf_filter]), orf_filter)
-}
-
-## Input databases
-duckdb_paths <- endomeFromPath(smk_inputs$duckdb)
-if(length(duckdb_paths) == 0) stop("No ENDome DuckDB in the inputs", call. = FALSE)
-if(anyDuplicated(names(duckdb_paths))){
-  stop("ENDomes given more than once: ",
-       paste(unique(names(duckdb_paths)[duplicated(names(duckdb_paths))]), collapse = ", "),
-       call. = FALSE)
-}
-missing_paths <- duckdb_paths[!file.exists(duckdb_paths)]
-if(length(missing_paths) > 0) stop("ENDome DuckDB not found: ", paste(missing_paths, collapse = ", "), call. = FALSE)
-
-## ENDomes
-endome_parts <- stringr::str_match(names(duckdb_paths), "^([^.]+)\\.w([^.]+)\\.([35]p)$")
-endome_info <- tibble::tibble(
-  endome = names(duckdb_paths),
-  orf_filter = endome_parts[, 2],
-  txEnd = endome_parts[, 4],
-  width = endome_parts[, 3],
-  path = unname(duckdb_paths)
-) %>%
-  dplyr::mutate(
-    orf_filter = forcats::fct_inorder(orf_filter),
-    orf_filter_label = filterLabel(orf_filter),
-    width_num = suppressWarnings(as.numeric(width)),
-    width_label = widthLabel(width),
-    txEnd_label = dplyr::if_else(txEnd == "3p", "3' End", "5' End")
-  ) %>%
-  dplyr::arrange(orf_filter, txEnd, is.na(width_num), width_num, width) %>%
-  dplyr::mutate(
-    label = paste(orf_filter_label, txEnd_label, width_label, sep = " | "), # tables, captions and subtitles
-    short_label = paste(txEnd_label, width_label, sep = " | "), # within an ORF filter
-    tab_label = paste0(orf_filter_label, "<br>", short_label) # tab headers (HTML)
-  )
+## ENDomes, from the input databases (endomeFromPath() and endomeTable() in Phf-Reports.R)
+endome_info <- endomeTable(endomeFromPath(smk_inputs$duckdb, suffix = "duckdb"), filter_labels)
+duckdb_paths <- stats::setNames(endome_info$path, endome_info$endome)
 
 endomes <- endome_info$endome
 duckdb_paths <- duckdb_paths[endomes]
@@ -349,23 +243,14 @@ endome_labels <- stats::setNames(endome_info$label, endomes)
 tab_labels <- stats::setNames(endome_info$tab_label, endomes)
 
 orf_filters <- levels(endome_info$orf_filter)
-filter_tab_labels <- stats::setNames(filterLabel(orf_filters), orf_filters)
+filter_tab_labels <- stats::setNames(filterLabel(orf_filters, filter_labels), orf_filters)
 
 ## Tab layout, with at most max_tabs_per_row tabs per row
-tabClass <- function(per_row){
-  n_cols <- ceiling(per_row / ceiling(per_row / max_tabs_per_row))
-  paste0(".tabset .", tab_style, min(max(n_cols, 2), 7))
-}
-tab_class <- tabClass(max(table(endome_info$orf_filter)))
-filter_tab_class <- tabClass(length(orf_filters))
+tab_class <- tabClass(max(table(endome_info$orf_filter)), max_tabs_per_row, tab_style)
+filter_tab_class <- tabClass(length(orf_filters), max_tabs_per_row, tab_style)
 
 ## Height of the figures with one row per ENDome
 overview_fig_height <- 1.8 + 0.45 * length(endomes) + 0.3 * length(orf_filters)
-
-### Helper library
-lib_dir <- path.expand(file.path(snakemake@scriptdir, "../lib"))
-if(!dir.exists(lib_dir)) lib_dir <- path.expand(file.path(snakemake@scriptdir, "lib"))
-source(file.path(lib_dir, "hf-notebooks.R")) # renderTable()
 ```
 
 The table below lists the ENDomes of this render and their databases, relative to the main path (`r main_path`). The helper library is read from `r paste0("./", rel_to_main(lib_dir))`.
@@ -377,13 +262,12 @@ endome_info %>%
   renderTable(style = "md", caption = sprintf("ENDomes of %s and their databases.", wc$prefix))
 ```
 
-## Variables and parameters {-}
+## Pipeline parameters {-}
 
 Two different sets of values (defined in the snakemake pipeline) control what this report describes:
 
 + The **wildcards** identify the ENDomes. The rule only receives the `prefix` (dataset, sample group and assembly merge method), and the other three are read off the name of each DuckDB file, built as `<prefix>.<orf_filter>.w<width>.<txEnd>.duckdb`.
-
-+ The **parameters** identify the *scoring*, and are the ones `05d-Compute_Scores.R` was invoked with. They describe how the truncation sites were merged into bins (`merge_distance`), which normalization of the `MMseqs2` bit-score defines protein similarity (`protein_metric`), how CDS length differences are mapped onto $[0, 1]$ (`length_scaling`), and how much each member transcript weighs inside its bin (`member_weights`). They are shared by every ENDome of the report.
++ The **parameters** identify the *scoring*, and are the ones `S05d-Compute_Scores.R` was invoked with. They describe how the truncation sites were merged into bins (`merge_distance`), which normalization of the `MMseqs2` bit-score defines protein similarity (`protein_metric`), how CDS length differences are mapped onto $[0, 1]$ (`length_scaling`), and how much each member transcript weighs inside its bin (`member_weights`). They are shared by every ENDome of the report.
 
 ```{r script-parameters}
 # Bin Information parameters, shared by every ENDome
@@ -392,6 +276,7 @@ length_scaling <- params$length_scaling
 member_weights <- params$member_weights
 merge_distance <- params$merge_distance
 component_weights <- unlist(params$component_weights)
+mmseqs2_settings <- params$mmseqs2_settings
 ```
 
 ```{r parameter-table, echo = FALSE}
@@ -446,7 +331,7 @@ tibble::enframe(component_weights, name = "Component", value = "Weight") %>%
 
 ## Helper functions {-}
 
-Two helper library files are shared with the pipeline scripts, and are printed here for reference:
+The shared report helpers are read from `Phf-Reports.R`. Two other helper library files are shared with the pipeline scripts, and are printed here for reference:
 
 ```{r helper-libraries}
 source(file.path(lib_dir, "Phf-DuckDB.R"))
@@ -474,14 +359,10 @@ write_sections(file = "Phf-Bin_Information_Score.R")
 There are also local helpers used in this report:
 
 ```{r helper-functions}
-# Formatting
-fmtInt <- function(x) format(round(x), big.mark = ",", trim = TRUE, scientific = FALSE)
-fmtNum <- function(x, digits = 3) formatC(x, format = "f", digits = digits)
-fmtPct <- function(x, accuracy = 0.1) scales::percent(x, accuracy = accuracy)
-
 # Scores
-## Centre of the histogram bin of each score (a score of 1 goes to the last bin)
-scoreBinCentre <- function(x, binwidth) (pmin(floor(x / binwidth), ceiling(1 / binwidth) - 1) + 0.5) * binwidth
+scoreBinCentre <- function(x, binwidth){
+  (pmin(floor(x / binwidth), ceiling(1 / binwidth) - 1) + 0.5) * binwidth
+}
 
 scoreBand <- function(x){
   cut(x, breaks = c(-Inf, 0.5, 0.7, 0.9, 1 - 1e-9, Inf),
@@ -496,7 +377,7 @@ sizeLabels <- function(breaks){
     paste0(max(breaks) + 1, "+"))
 }
 
-#' Bucket a count (bin members, bins per gene...) into an ordered factor
+#' Bucket a count into an ordered factor
 #'
 #' @param n Counts
 #' @param breaks Upper bounds of the classes
@@ -554,93 +435,128 @@ endomeSubtitle <- function(e){
 }
 
 # Tabsets
-#' Write one tab per key
-#'
-#' tabsetFun(key) returns a ggplot, a table (kable or DT) or NULL, and can also cat() text.
-#' Errors are printed in the tab instead of stopping the report.
-#'
-#' @param keys ENDomes or ORF filters
-#' @param labels Tab headers (HTML), named by key
-#' @param tabsetFun Function of one key
-#' @param level Header level of the tabs, one more than the header of the tabset
-renderTabset <- function(keys, labels, tabsetFun, level = 3){
-  invisible(
-    lapply(keys, function(k){
-      cat("\n\n", strrep("#", level), " ", labels[[k]], " {.unlisted .unnumbered}\n\n", sep = "")
-
-      tryCatch({
-        output <- tabsetFun(k)
-        if(inherits(output, c("ggplot", "knitr_kable", "kableExtra"))){
-          print(output)
-        }else if(inherits(output, c("htmlwidget", "shiny.tag", "shiny.tag.list"))){
-          ## knit_print registers the JS/CSS dependencies of widgets like DT
-          kp <- knitr::knit_print(output)
-          knitr::knit_meta_add(attr(kp, "knit_meta"))
-          cat(kp)
-        }else if(!is.null(output)){
-          print(output)
-        }
-      }, error = function(err) cat("*Not available for ", k, ": ", conditionMessage(err), "*\n\n", sep = ""))
-      cat("\n\n")
-    })
-  )
+renderTabsetByEndome <- function(tabsetFun, level = 3){
+  renderTabset(endomes, tab_labels, tabsetFun, level)
 }
 
-renderTabsetByEndome <- function(tabsetFun, level = 3) renderTabset(endomes, tab_labels, tabsetFun, level)
-renderTabsetByFilter <- function(tabsetFun, level = 3) renderTabset(orf_filters, filter_tab_labels, tabsetFun, level)
-
-#' Block that starts collapsed and opens with a button (collapse-toggle of the theme)
-#'
-#' Use inside a tab of a results = "asis" chunk.
-#'
-#' @param label Text of the button
-#' @param expr Code that prints the content of the block
-renderExpandable <- function(label, expr){
-  cat("\n\n<button class=\"collapse-toggle\" data-target=\"next\">▶ ", label, "</button>\n\n::: {.tabset-wrapper}\n\n", sep = "")
-  force(expr)
-  cat("\n\n:::\n\n")
+renderTabsetByFilter <- function(tabsetFun, level = 3){
+  renderTabset(orf_filters, filter_tab_labels, tabsetFun, level)
 }
 ```
 
-## Data loading {-}
+# Hidden Section {.unlisted .unnumbered .hidden-heading}
 
-All data used in this report is read from the DuckDB files of the ENDomes, generated by the pipeline. 
+## Changelog {.tabset -}
+
+### v3.1 {-}
+
++ Helpers shared with R05a (`theme_endome()`, formatting, ENDome table and tabsets) are read from `workflow/lib/Phf-Reports.R`.
++ Labels of the renamed ORF filter presets (`pc_ref`, `pc_any`).
+
+### v3.0 {-}
+
++ One report per transcriptome (`prefix`) instead of one per ENDome. A new *ENDome Overview* compares the ENDomes of every ORF filter, width and truncation site side by side, and every table and figure of the detail sections has one tab per ENDome.
+
+### v2.1 {-}
+
++ Definition of the reference isoform flag (`ref_isoform`, pigeon full-splice match) in the Methods, and the distribution of the transcripts by reference isoform status in the Run information.
+
+### v2.0 {-}
+
++ Full rewrite of the score around `MMseqs2`, as protein similarity is no longer the mean pairwise percentage identity of the members.
++ Four ORF-level features were added, combined with `Gower's general coefficient` and aggregated per bin with `Rao's quadratic entropy`.
+
+### v1.0 {-}
+
++ Initial release: a single score per bin defined as the mean *percentage identity* (PID) of every within-bin pair of ORF proteins.
+
+# Methods {.spacer #methods}
+
+<button class="collapse-toggle" data-target="next">▶ Expand to see information about the input data</button>
+
+::: {#collapsible_id .tabset-wrapper}
+## Input data {.unlisted .unnumbered }
+
+The bin information content is computed at the end of step 05, after the truncation and before the bins are quantified (step 06):
+
+| Step | Rule / script | Software | Outputs |
+|---|---|---|---|
+| 01 | `minimap2_align` | minimap2 | Spliced alignment of the long reads |
+| 02 | `stringtie_*` / `isomatch_*` | StringTie, isomatch, gffcompare | Assembled and merged transcript models |
+| 02 | `manual_filter` | gffread | Transcripts on chromosomes 1-22, X and Y, with a defined strand |
+| 03 | `pigeon_*` | pigeon (SQANTI3 lineage) | Structural classification and artifact removal |
+| 04 | `ORF_annotate` | ORFannotate | ORF calling: protein, CDS, 5'/3' UTR sequences, NMD prediction |
+| 04 | `ORF_categorization` / `ORF_filtration` | `S04a` / `S04b` (R) | Isoform summary and the ORF filter presets (`orf_filter`) |
+| 05 | `txendcutr_truncation` | `txendcutr` (fork of `txcutr`), `S05a` (R) | Truncation to the window, **bin definition**, merge and overlap tables |
+| 05 | `endome_export_proteins` | `S05b` (R) | Protein FASTA keyed by content hash, plus the protein map |
+| 05 | `endome_mmseqs_search` | MMseqs2 | All-vs-all protein alignment, one per ORF filter |
+| 05 | `endome_build_db` | `S05c` (R) | The ENDome DuckDB |
+| 05 | `endome_compute_scores` | `S05d` (R) | Pairwise distances, Gower, Rao, `bin_information` |
+| 05 | `endome_validation_report` | `R05a` (R Markdown) | Validation of the ENDomes, from the assembly merge to the truncated windows |
+| 05 | `endome_info_report` | `R05b` (R Markdown), this document | Characterization of every ENDome of a transcriptome |
+
+Every transcript carries the pigeon (SQANTI3 lineage) `structural_category` and `subcategory` of the isoform summary, and a reference isoform flag (`ref_isoform`) derived from them. A transcript is a reference isoform when pigeon classifies it as a *full-splice match* (FSM), i.e. its intron chain is identical to that of a reference (GENCODE) transcript. Its ends may differ, so FSM transcripts with an alternative 5' or 3' end are reference isoforms too, and `subcategory` tells them apart (`reference_match`, `alternative_5end`, `alternative_3end`, `alternative_3end5end`, `mono-exon`). Every other category is not a reference isoform, whether it is a fragment of a reference transcript (ISM), a new combination of known (NIC) or new (NNC) splice sites, or a transcript outside the annotated splicing (antisense, fusion, genic, intergenic).
+
+<!-- The scoring itself can be summarized in the following steps: -->
+
+<!-- 1. **Transcript membership definition**: read the `bin_id` from `transcripts` and return the bin to transcript mapping. Each member of a bin of size $n$ receives a weight $w_i = 1/n$. -->
+<!-- 2. **Feature selection**: every member transcript is joined to its CDS, UTRs, protein content and additional transcript information from `ORFannotate`. -->
+<!-- 3. **Transcript pairing**: the within-bin pairs are enumerated and each pair receives one dissimilarity per feature. -->
+<!-- 4. **Dissimilarity Combination**: each pair's component dissimilarities are combined into a single Gower distance $d_{ij}$. These distances are symmetric ($d_{ij}=d_{ji}$). -->
+<!-- 5. **Aggregation**: the pair distances of each bin are aggregated into Rao's quadratic entropy, and turned into a score stored in the `bin_information` table. -->
+:::
+
+## Data loading & Database structure
+
+All data used in this report is read from the DuckDB files of the ENDomes, generated by the pipeline. The databases of every ENDome are attached read-only, and each table they share is combined into a view with the ENDome as its first column. The per-bin scores are collected into R with the gene and the number of superseded transcripts of each bin, while the summaries of the transcripts and bins are computed in DuckDB.
 
 ```{r load-data}
 ## In-memory DuckDB with the database of every ENDome attached read-only
 con <- DBI::dbConnect(duckdb::duckdb())
 db_alias <- stats::setNames(sprintf("endome_%02d", seq_along(endomes)), endomes)
+
 for(e in endomes){
-  DBI::dbExecute(con, sprintf("ATTACH %s AS %s (READ_ONLY)", DBI::dbQuoteString(con, duckdb_paths[[e]]), db_alias[[e]]))
+  DBI::dbExecute(
+    con, 
+    sprintf("ATTACH %s AS %s (READ_ONLY)", DBI::dbQuoteString(con, duckdb_paths[[e]]), db_alias[[e]]))
 }
 
 ## Tables of every database
-db_tables <- DBI::dbGetQuery(con, "SELECT database_name, table_name, column_count FROM duckdb_tables() WHERE schema_name = 'main'") %>%
+db_tables <- DBI::dbGetQuery(
+  con, 
+  "SELECT database_name, table_name, column_count FROM duckdb_tables() WHERE schema_name = 'main'") %>%
   dplyr::filter(database_name %in% db_alias) %>%
   dplyr::mutate(endome = names(db_alias)[match(database_name, db_alias)])
 
 unscored <- setdiff(endomes, db_tables$endome[db_tables$table_name == "bin_information"])
 if(length(unscored) > 0){
-  stop("`bin_information` is absent from the database of ", paste(unscored, collapse = ", "),
+  stop("`bin_information` is absent from the database of ", 
+       paste(unscored, collapse = ", "),
        ". Has S05d-Compute_Scores.R been run on it?", call. = FALSE)
 }
 
 ## One view per table shared by every database, with the ENDome as first column
 shared_tables <- Reduce(intersect, split(db_tables$table_name, db_tables$endome))
 for(t in shared_tables){
-  sql <- paste(sprintf("SELECT %s AS endome, * FROM %s.main.%s",
-                       DBI::dbQuoteString(con, endomes), db_alias[endomes], DBI::dbQuoteIdentifier(con, t)),
-               collapse = "\nUNION ALL BY NAME\n")
+  sql <- paste(
+    sprintf(
+      "SELECT %s AS endome, * FROM %s.main.%s",
+      DBI::dbQuoteString(con, endomes), db_alias[endomes], DBI::dbQuoteIdentifier(con, t)),
+    collapse = "\nUNION ALL BY NAME\n")
   DBI::dbExecute(con, sprintf("CREATE TEMP VIEW %s AS %s", DBI::dbQuoteIdentifier(con, t), sql))
 }
 db <- stats::setNames(lapply(shared_tables, \(t) dplyr::tbl(con, t)), shared_tables)
 
 # Per-bin scores, with the gene and the superseded transcripts of each bin
 bin_information <- db$bin_information %>%
-  dplyr::select(endome, bin_id, n_members, dplyr::all_of(names(score_levels)),
-                n_pairs, n_pairs_scored, q_rao, q_rao_norm, pair_mass,
-                dplyr::starts_with("mean_d_")) %>%
-  dplyr::left_join(dplyr::select(db$bins, endome, bin_id, gene_id, n_superseded), by = c("endome", "bin_id")) %>%
+  dplyr::select(
+    endome, bin_id, n_members, dplyr::all_of(names(score_levels)),
+    n_pairs, n_pairs_scored, q_rao, q_rao_norm, pair_mass,
+    dplyr::starts_with("mean_d_")) %>%
+  dplyr::left_join(
+    db$bins %>%  
+      dplyr::select(endome, bin_id, gene_id, n_superseded), 
+    by = c("endome", "bin_id")) %>%
   dplyr::collect() %>%
   asEndome() %>%
   dplyr::mutate(size_class = sizeClass(n_members), .after = n_members)
@@ -683,11 +599,16 @@ ref_isoform_counts <- db$transcripts %>%
 ## Gene names of the merged bins (a bin can have several) and of every gene
 bin_gene_names <- db$transcripts %>%
   dplyr::filter(!is.na(bin_id)) %>%
-  dplyr::semi_join(dplyr::filter(db$bins, n_members >= 2), by = c("endome", "bin_id")) %>%
+  dplyr::semi_join(
+    db$bins %>%  
+      dplyr::filter(n_members >= 2), 
+    by = c("endome", "bin_id")) %>%
   dplyr::distinct(endome, bin_id, gene_name) %>%
   dplyr::collect() %>%
   dplyr::group_by(endome, bin_id) %>%
-  dplyr::summarise(gene_name = paste(unique(stats::na.omit(gene_name)), collapse = ", "), .groups = "drop") %>%
+  dplyr::summarise(
+    gene_name = paste(unique(stats::na.omit(gene_name)), collapse = ", "), 
+    .groups = "drop") %>%
   asEndome()
 
 gene_names <- db$transcripts %>%
@@ -700,17 +621,19 @@ gene_names <- db$transcripts %>%
 ## Rows of every table in every database
 db_rows <- db_tables %>%
   dplyr::filter(table_name %in% shared_tables) %>%
-  dplyr::mutate(sql = sprintf("SELECT %s AS endome, %s AS table_name, count(*) AS n_rows FROM %s.main.%s",
-                              DBI::dbQuoteString(con, endome), DBI::dbQuoteString(con, table_name),
-                              database_name, DBI::dbQuoteIdentifier(con, table_name))) %>%
+  dplyr::mutate(
+    sql = sprintf("SELECT %s AS endome, %s AS table_name, count(*) AS n_rows FROM %s.main.%s",
+                  DBI::dbQuoteString(con, endome), DBI::dbQuoteString(con, table_name),
+                  database_name, DBI::dbQuoteIdentifier(con, table_name))) %>%
   dplyr::pull(sql) %>%
   paste(collapse = "\nUNION ALL\n") %>%
   DBI::dbGetQuery(con, .)
 
 ## Keys of the first database, as every database has the same structure
 constraintsQuery <- function(type, columns){
-  sprintf("SELECT %s FROM duckdb_constraints() WHERE constraint_type = '%s' AND schema_name = 'main' AND database_name = %s",
-          columns, type, DBI::dbQuoteString(con, db_alias[[1]]))
+  sprintf(
+    "SELECT %s FROM duckdb_constraints() WHERE constraint_type = '%s' AND schema_name = 'main' AND database_name = %s",
+    columns, type, DBI::dbQuoteString(con, db_alias[[1]]))
 }
 fk_cols <- "table_name AS child_table, array_to_string(constraint_column_names, ', ') AS child_fk_cols,
             referenced_table AS parent_table, array_to_string(referenced_column_names, ', ') AS parent_key_cols"
@@ -749,8 +672,6 @@ gene_bins_df <- bin_information %>%
   )
 ```
 
-### The Database Structure {-}
-
 Every database has the same tables:
 
 + `transcripts`: one row per transcript of the ORF-filtered transcriptome.
@@ -761,7 +682,7 @@ Every database has the same tables:
 + `utr5`: one row per distinct 5' UTR locus.
 + `utr3`: one row per distinct 3' UTR locus.
 
-The table below counts their rows in each ENDome, grouped by ORF filter as in the [ENDome numbers](#endome-numbers).. The header of each table gives its number of columns.
+The table below counts their rows in each ENDome, grouped by ORF filter as in the [ENDome numbers](#endome-numbers). The header of each table gives its number of columns.
 
 ```{r db-contents, echo = FALSE}
 ## Tables in the order of the list above, then any other table
@@ -775,12 +696,20 @@ table_n_cols <- db_tables %>%
 db_rows %>%
   tidyr::pivot_wider(names_from = table_name, values_from = n_rows) %>%
   asEndome() %>%
-  dplyr::left_join(asEndome(dplyr::select(endome_info, endome, orf_filter_label, txEnd_label, width_label)),
-                   by = "endome") %>%
+  dplyr::left_join(
+    asEndome(
+      endome_info %>% 
+        dplyr::select(endome, orf_filter_label, txEnd_label, width_label)),
+    by = "endome") %>%
   dplyr::arrange(endome) %>%
-  dplyr::select(`ORF filter` = orf_filter_label, Site = txEnd_label, Width = width_label, dplyr::all_of(table_order)) %>%
-  dplyr::rename_with(\(x) sprintf("%s<br>(%s cols)", x, table_n_cols[x]), dplyr::all_of(table_order)) %>%
-  renderTable(style = "md", escape = FALSE, align = c("l", "l", "l", rep("r", length(table_order))),
+  dplyr::select(
+    `ORF filter` = orf_filter_label, 
+    Site = txEnd_label, Width = width_label, 
+    dplyr::all_of(table_order)) %>%
+  dplyr::rename_with(\(x) sprintf("%s<br>(%s cols)", x, table_n_cols[x]), 
+                     dplyr::all_of(table_order)) %>%
+  renderTable(style = "md", escape = FALSE, 
+              align = c("l", "l", "l", rep("r", length(table_order))),
               caption = "Rows of the tables of every ENDome database.") %>%
   kableExtra::add_header_above(c(" " = 3, "Rows per table" = length(table_order))) %>%
   kableExtra::collapse_rows(columns = 1, valign = "top")
@@ -790,65 +719,12 @@ Each table is related to others through primary and foreign keys, declared at wr
 
 ```{r db-keys, echo = FALSE}
 db_keys %>%
-  renderTable(style = "md", caption = "Referential structure of the databases, read from duckdb_constraints().")
+  renderTable(
+    style = "md", 
+    caption = "Referential structure of the databases, read from duckdb_constraints().")
 ```
 
 The surrogate keys (`aa_id`, `cds_id`, `utr5_id`, `utr3_id`) are **content hashes** built from DNA/AA sequences and locus coordinates.
-
-# Hidden Section {.unlisted .unnumbered .hidden-heading}
-
-## Changelog {.tabset -}
-
-### v3.0 {-}
-
-+ One report per transcriptome (`prefix`) instead of one per ENDome. A new *ENDome Overview* compares the ENDomes of every ORF filter, width and truncation site side by side, and every table and figure of the detail sections has one tab per ENDome.
-
-### v2.1 {-}
-
-+ Definition of the reference isoform flag (`ref_isoform`, pigeon full-splice match) in the Methods, and the distribution of the transcripts by reference isoform status in the Run information.
-
-### v2.0 {-}
-
-+ Full rewrite of the score around `MMseqs2`, as protein similarity is no longer the mean pairwise percentage identity of the members.
-+ Four ORF-level features were added, combined with `Gower's general coefficient` and aggregated per bin with `Rao's quadratic entropy`.
-
-### v1.0 {-}
-
-+ Initial release: a single score per bin defined as the mean *percentage identity* (PID) of every within-bin pair of ORF proteins.
-
-# Methods {.spacer #methods}
-
-<button class="collapse-toggle" data-target="next">▶ Expand to see information about the input data</button>
-
-::: {#collapsible_id .tabset-wrapper}
-## Input data {.unlisted .unnumbered }
-
-Bin information content is the last stage of the ENDome pipeline before differential transcript usage identification. Current pipeline looks like this:
-
-| Step | Rule / script | Software | Outputs |
-|---|---|---|---|
-| 01 | `minimap2_align` | minimap2 | Spliced alignment of the long reads |
-| 02 | `stringtie_*` / `isomatch_*` | StringTie, isomatch, gffcompare | Assembled and merged transcript models |
-| 03 | `pigeon_*` | pigeon (SQANTI3 lineage) | Structural classification and artifact removal |
-| 04 | `ORF_annotate` | ORFannotate | ORF calling: protein, CDS, 5'/3' UTR sequences, NMD prediction |
-| 04 | `ORF_categorization` / `ORF_filtration` | `04a`/`04b` (R) | Isoform summary and the `orf_filter` process |
-| 05a | `txendcutr_truncation` | `txendcutr` (fork of `txcutr`) | Truncation to the window, **bin definition**, merge and overlap tables |
-| 05b | `endome_export_proteins` | `SS05b` (R) | Protein FASTA keyed by content hash, plus the protein map |
-| 05 | `endome_mmseqs_search` | MMseqs2 | All-vs-all protein alignment |
-| 05c | `endome_build_db` | `S05c` (R) | The ENDome DuckDB |
-| 05d | `endome_compute_scores` | `S05d` (R) | Pairwise distances, Gower, Rao, `bin_information` |
-| 05 | `endome_info_report` | this document | Characterization of every ENDome of a transcriptome |
-
-Every transcript carries the pigeon (SQANTI3 lineage) `structural_category` and `subcategory` of the isoform summary, and a reference isoform flag (`ref_isoform`) derived from them. A transcript is a reference isoform when pigeon classifies it as a *full-splice match* (FSM), i.e. its intron chain is identical to that of a reference (GENCODE) transcript. Its ends may differ, so FSM transcripts with an alternative 5' or 3' end are reference isoforms too, and `subcategory` tells them apart (`reference_match`, `alternative_5end`, `alternative_3end`, `alternative_3end5end`, `mono-exon`). Every other category is not a reference isoform, whether it is a fragment of a reference transcript (ISM), a new combination of known (NIC) or new (NNC) splice sites, or a transcript outside the annotated splicing (antisense, fusion, genic, intergenic).
-
-<!-- The scoring itself can be summarized in the following steps: -->
-
-<!-- 1. **Transcript membership definition**: read the `bin_id` from `transcripts` and return the bin to transcript mapping. Each member of a bin of size $n$ receives a weight $w_i = 1/n$. -->
-<!-- 2. **Feature selection**: every member transcript is joined to its CDS, UTRs, protein content and additional transcript information from `ORFannotate`. -->
-<!-- 3. **Transcript pairing**: the within-bin pairs are enumerated and each pair receives one dissimilarity per feature. -->
-<!-- 4. **Dissimilarity Combination**: each pair's component dissimilarities are combined into a single Gower distance $d_{ij}$. These distances are symmetric ($d_{ij}=d_{ji}$). -->
-<!-- 5. **Aggregation**: the pair distances of each bin are aggregated into Rao's quadratic entropy, and turned into a score stored in the `bin_information` table. -->
-:::
 
 ## The Dissimilarity components {.tabset .break3 #dissimilarity-components}
 
@@ -865,17 +741,23 @@ The **bit score** is preferred over the *percentage identity* (PID) computed wit
 `MMseqs2` works in three stages: i) a $k$-mer prefilter that requires two consecutive similar $k$-mers on the same diagonal, ii) an ungapped diagonal scoring pass, and iii) a vectorised Smith-Waterman alignment of what survives. The settings used here are deliberately permissive because we aim to answer *how similar are the two sequences*:
 
 ```{r mmseqs-flag-table, echo = FALSE}
+## Values of the mmseqs2_settings preset joined by " / ", without scientific notation (100000, not 1e+05).
+## --add-self-matches, -a and --min-ungapped-score are fixed in the endome_mmseqs_search rule.
+fmtFlag <- function(...){
+  paste(vapply(list(...), \(x) format(x, scientific = FALSE, trim = TRUE), character(1)), collapse = " / ")
+}
+
 tibble::tribble(
   ~Flag, ~Value, ~`What it does`,
-  "<code>-s</code>", "7.5", "Prefilter sensitivity. Higher values find more distant homologues, at the cost of speed.",
-  "<code>-e</code>", "10000", "E-value cutoff to report a hit. Set high to keep weak alignments.",
+  "<code>-s</code>", fmtFlag(mmseqs2_settings$sensitivity), "Prefilter sensitivity. Higher values find more distant homologues, at the cost of speed.",
+  "<code>-e</code>", fmtFlag(mmseqs2_settings$evalue), "E-value cutoff to report a hit. Set high to keep weak alignments.",
   "<code>--add-self-matches</code>", "1", "Aligns every protein to itself.",
-  "<code>--alignment-mode</code>", "3", "Reports the score, start and end positions, coverage and identity of every alignment.",
+  "<code>--alignment-mode</code>", fmtFlag(mmseqs2_settings$alignment_mode), "Reports the score, start and end positions, coverage and identity of every alignment.",
   "<code>-a</code>", "1", "Keeps the alignment backtrace.",
   "<code>--min-ungapped-score</code>", "0", "Minimum score in the ungapped stage for a pair to be aligned. 0 lets every pair through.",
-  "<code>-c</code> / <code>--cov-mode</code>", "0 / 0", "Minimum fraction of both sequences covered by the alignment. 0 keeps partial alignments.",
-  "<code>--max-seqs</code>", "5000", "Maximum number of targets per query that pass the prefilter. Set high so large paralogue families are not cut.",
-  "<code>--max-accept</code> / <code>--max-rejected</code>", "100000", "Number of accepted / rejected alignments after which a query stops being aligned."
+  "<code>-c</code> / <code>--cov-mode</code>", fmtFlag(mmseqs2_settings$coverage, mmseqs2_settings$cov_mode), "Minimum fraction of both sequences covered by the alignment. 0 keeps partial alignments.",
+  "<code>--max-seqs</code>", fmtFlag(mmseqs2_settings$max_seqs), "Maximum number of targets per query that pass the prefilter. Set high so large paralogue families are not cut.",
+  "<code>--max-accept</code> / <code>--max-rejected</code>", fmtFlag(mmseqs2_settings$max_accept, mmseqs2_settings$max_rejected), "Number of accepted / rejected alignments after which a query stops being aligned."
 ) %>%
   renderTable(caption = "MMseqs2 search settings used for the all-vs-all protein search.",
               style = "md", escape = FALSE, row_padding = "3px") %>%
@@ -914,7 +796,7 @@ d_{\text{cds_len}} =
 \end{cases}
 $$
 
-with `length_scaling` = **`r length_scaling`**. Both map a ratio variable into $[0, 1]$, with `ratio` being the fraction of the longer CDS that is not shared and `canberra`, which divides by the *sum* of the two lengths instead of the larger one. Since $\max(L_i, L_j) \leq L_i + L_j \leq 2\max(L_i, L_j)$, `canberra` always lies between one half and the whole of `ratio`: it produces the same ordering, but compresses the scale and only approaches 1 in the limit where one of the two lengths goes to zero. In practice it is simply gentler on large differences, as a 1000 nt CDS against a 500 nt one scores 0.50 under `ratio` and 0.33 under `canberra`, while 1000 nt against 100 nt scores 0.90 and 0.82 respectively.
+with `length_scaling` = **`r length_scaling`**. Both map a ratio variable into $[0, 1]$, with `ratio` being the fraction of the longer CDS that is not shared and `canberra`, which divides by the *sum* of the two lengths instead of the larger one. Since $\max(L_i, L_j) \leq L_i + L_j \leq 2\max(L_i, L_j)$, `canberra` always lies between one half and the whole of `ratio` (it produces the same ordering, but compresses the scale and only approaches 1 in the limit where one of the two lengths goes to zero). In practice it is simply gentler on large differences, as a 1000 nt CDS against a 500 nt one scores 0.50 under `ratio` and 0.33 under `canberra`, while 1000 nt against 100 nt scores 0.90 and 0.82 respectively.
 
 This component is redundant with `d_protein` under `bsr_max`, which is why it carries such a low weight (`r fmtNum(component_weights[["cds_len"]], 2)`). It is kept to separate two ORFs that *align* well but differ in extent.
 
@@ -1113,8 +995,6 @@ Note that ENDomes that differ only in their width are expected to have the same 
 
 ## Information content by ENDome {.tabset .break3}
 
-The normalized score of the bins with at least two transcripts:
-
 ### Normalized Information Score {-}
 
 ```{r overview-bands_1, fig.height = overview_fig_height, fig.width = 10}
@@ -1175,10 +1055,12 @@ plotBandsByEndome("info_score_asymmetric", "Asymmetric information content by EN
 
 # Transcript Accounting {.spacer #transcript-accounting}
 
-Before looking at the score distributions, this section showcases how the transcripts and bins of each ENDome are counted. For each ENDome, we generate the following tables:
+Before looking at the score distributions, this section showcases how the transcripts and bins of each ENDome are counted. For each ENDome, we generate the following table with three row groups:
 
 + The first describes the **input transcriptome**, what `txendcutr` was handed after the ORF filter. It is the same for every ENDome of an ORF filter.
+
 + The second describes the **ENDome** it produced, how many quantification units exist and how many of them are genuine merges.
+
 + The third describes **how each transcript ended up in its bin**. A transcript either is the representative of its bin, was merged because its truncated region is identical to another transcript of the same gene (*merged by overlap*), or was folded in because its truncation site fell within `merge_distance` of the representative's (*merged by proximity*).
 
 Note that `txendcutr` drops a transcript before binning when its truncated exon structure is identical to another transcript's of the same gene. After truncating both to the window of the ENDome, the two are literally the same sequence and no assay could tell them apart. They are kept in the database so they remain traceable, attached to the bin of the transcript that superseded them, and counted in `n_members`. This is the conservative choice, as `n_members` then reports how many annotated transcripts the bin speaks for, rather than how many distinct truncated sequences went into it.
@@ -1346,7 +1228,7 @@ renderTabsetByFilter(function(f){
 })
 ```
 
-## Distribution of bin sizes {`r tab_class`}
+## Distribution of Bin sizes {`r tab_class`}
 
 The same distribution as a figure, with the share of bins and the share of transcripts side by side at each size.
 
@@ -1430,7 +1312,7 @@ This section describes the information scores of the merged bins (two or more me
 
 ## Distribution of information scores {`r tab_class`}
 
-The figure below shows the distribution of each score variant over the merged bins. The box carries the median and the quartiles, and the diamond the mean. The violins are cut at the lowest and highest score of each variant, and use a narrow bandwidth so that their shape stays close to the underlying counts
+The figure below shows the distribution of each score variant over the merged bins. The box carries the median and the quartiles, and the diamond the mean. The violins are cut at the lowest and highest score of each variant, and use a narrow bandwidth so that their shape stays close to the underlying counts.
 
 ```{r score-summary-data}
 score_tbl <- dplyr::bind_rows(
@@ -1623,46 +1505,28 @@ renderTabsetByEndome(function(e){
 
 ## Median by bin size {`r tab_class`}
 
-Collapsing each size to a single number makes the trend across sizes easier to follow, at the cost of hiding the shape of each distribution. 
-<!-- The ribbons are the 95% confidence intervals of the median. They describe how precisely the median of each size is estimated, not the spread of the individual bins. -->
+Collapsing each size to a single number makes the trend across sizes easier to follow, at the cost of hiding the shape of each distribution.
 
 ```{r score-median-by-size, results = "asis", echo = FALSE, fig.height = 5}
-#' One end of the 95% CI of the median, from the order statistics of x
-#'
-#' The ranks of the two ends come from a Binomial(n, 0.5). Below 6 values the CI is the whole range
-medianCI <- function(x, side = c("lower", "upper"), level = 0.95){
-  side <- match.arg(side)
-  x <- sort(x[!is.na(x)])
-  n <- length(x)
-  if(n == 0) return(NA_real_)
-  lower_rank <- max(1, stats::qbinom((1 - level) / 2, n, 0.5))
-  if(side == "lower") x[lower_rank] else x[n - lower_rank + 1]
-}
-
 score_median_by_size <- merged_long %>%
   dplyr::filter(n_members <= max_size_median) %>%
   dplyr::group_by(endome, score, n_members) %>%
   dplyr::summarise(
     n_bins = dplyr::n(),
     median = stats::median(value, na.rm = TRUE),
-    median_lo = medianCI(value, "lower"),
-    median_hi = medianCI(value, "upper"),
     .groups = "drop"
   )
 
 renderTabsetByEndome(function(e){
   forEndome(score_median_by_size, e) %>%
-    ggplot(aes(x = n_members, y = median, color = score, fill = score)) +
-    # geom_ribbon(aes(ymin = median_lo, ymax = median_hi), alpha = 0.2, color = NA) +
+    ggplot(aes(x = n_members, y = median, color = score)) +
     geom_line(linewidth = 0.9) +
     geom_point(size = 1.6) +
     scale_colour_manual(values = score_palette) +
-    scale_fill_manual(values = score_palette, guide = "none") +
     scale_x_continuous(breaks = seq(2, max_size_median, 2), expand = c(0, 0.5, 0, 0.5)) +
     labs(
       x = "Bin size", y = "Median information content", colour = NULL,
       title = "Median information content as a function of bin size",
-      # subtitle = sprintf("%s | Ribbons are 95%% confidence intervals of the median", endome_labels[[e]])
       subtitle = endome_labels[[e]]
     ) +
     theme_endome(legend_pos = "top", base_size = 13)
@@ -1776,15 +1640,14 @@ component_mean_by_size <- component_long %>%
 
 renderTabsetByEndome(level = 4, function(e){
   forEndome(component_mean_by_size, e) %>%
-    ggplot(aes(x = size_class, y = mean, group = component, fill = component, color = component)) +
-    geom_ribbon(aes(ymin = mean - 1.96*se, ymax = mean + 1.96*se), alpha = 0.2, color = NA) +
-    geom_line(linewidth = 0.9) +
-    geom_point(size = 1.8) +
-    scale_x_discrete(expand = c(0, 0.2, 0, 0.2)) +
-    scale_fill_viridis_d(option = "turbo", begin = 0.1, end = 0.9) +
+    ggplot(aes(x = size_class, y = mean, group = component, color = component)) +
+    geom_line(linewidth = 0.6, position = position_dodge(width = 0.5)) +
+    geom_errorbar(aes(ymin = mean - 1.96*se, ymax = mean + 1.96*se),
+                  width = 0.3, linewidth = 0.6, position = position_dodge(width = 0.5)) +
+    geom_point(size = 2, position = position_dodge(width = 0.5)) +
     scale_colour_viridis_d(option = "turbo", begin = 0.1, end = 0.9) +
     labs(
-      x = "Bin size", y = "Mean dissimilarity", colour = "Component", fill = "Component",
+      x = "Bin size", y = "Mean dissimilarity (± 95% CI)", colour = "Component",
       title = "Component dissimilarity across bin sizes",
       subtitle = endome_labels[[e]]
     ) +
@@ -1898,14 +1761,15 @@ renderTabsetByEndome(function(e){
     dplyr::filter(n_members >= min_members_large) %>%
     dplyr::arrange(info_score_norm) %>%
     dplyr::select(bin_id, gene_name, n_members, n_superseded,
-                  info_score, info_score_norm, info_score_asymmetric, n_pairs, pair_mass) %>%
+                  info_score_norm, info_score, info_score_asymmetric,
+                  dplyr::starts_with("mean_d_"), n_pairs, pair_mass) %>%
     renderTable(style = "html", limit = n_worst_bins, pageLength = 10, digits = 2,
-                caption = sprintf("The %s most damaging merges of %s among the larger bins (%s+ members).",
+                caption = sprintf("The %s least concordant merged bins of %s with %s or more members, ranked by the normalized score.",
                                   n_worst_bins, endome_labels[[e]], min_members_large))
 })
 ```
 
-## Specific genes {`r tab_class`}
+## Least concordant genes {`r tab_class`}
 
 A gene whose bins are all clean supports an interpretable result, even if one of them merged several transcripts, while a gene whose bins are all mixtures does not. The table below aggregates to the gene, keeping genes that carry at least `r min_merged_bins_gene` merged bins (the ones where the usage test has something to compare), and ranking them by the mean normalized score across those bins. Here, `min_score` is added because a gene can have a respectable mean and still contain one badly mixed bin, which is enough to make a shift involving that bin uninterpretable. These are the genes where a DTU call is less likely to have interpretable biological consequences.
 
@@ -1917,8 +1781,8 @@ renderTabsetByEndome(function(e){
     dplyr::summarise(
       n_merged_bins = dplyr::n(),
       n_members = sum(n_members),
-      min_score = min(info_score_norm, na.rm = TRUE),
       mean_score = mean(info_score_norm, na.rm = TRUE),
+      min_score = min(info_score_norm, na.rm = TRUE),
       .groups = "drop"
     ) %>%
     dplyr::filter(n_merged_bins >= min_merged_bins_gene) %>%
@@ -1926,8 +1790,8 @@ renderTabsetByEndome(function(e){
     dplyr::left_join(gene_names, by = "gene_id") %>%
     dplyr::relocate(gene_name, .after = gene_id) %>%
     renderTable(style = "html", limit = n_worst_bins, pageLength = 10, digits = 2,
-                caption = sprintf("Genes of %s with at least %s merged bins and the lowest mean information content.",
-                                  endome_labels[[e]], min_merged_bins_gene))
+                caption = sprintf("The %s least concordant genes of %s with %s or more merged bins, ranked by their mean normalized score.",
+                                  n_worst_bins, endome_labels[[e]], min_merged_bins_gene))
 })
 ```
 
