@@ -54,19 +54,23 @@ pipeline_runs:
   #   orf_filter_preset: ["ref_pc", "pc_novel"]
   #   trunc_site: "5p"
   #   trunc_width: 300
-  # # ENCODE_RushAD dataset
-  # - dataset: "ENCODE_RushAD"
-  #   group: ["control"]
-  #   merge_preset: ["pb_ref"]
-  #   orf_filter_preset: ["ref_pc", "pc_novel"]
-  #   trunc_site: ["3p", "5p"]
-  #   trunc_width: [500, 300]
+  # ENCODE_RushAD dataset
+  - dataset: "ENCODE_RushAD"
+    group: ["control"]
+    merge_preset: ["pb_ref"]
+    orf_filter_preset: ["pc_ref", "pc_any"]
+    trunc_site: ["3p", "5p"]
+    trunc_width: [500, 300]
   # - dataset: "ENCODE_RushAD"
   #   group: ["control"]
   #   merge_preset: ["pb_ref"]
   #   orf_filter_preset: ["ref_pc", "pc_novel"]
   #   trunc_site: "5p"
   #   trunc_width: 300
+  # LongBench dataset (single-cell PacBio, needs file_type flnc_sc and the pb_sc_ref preset)
+  - dataset: "LongBench"
+    group: "cell_lines"
+    merge_preset: ["pb_sc_ref"]
   # # Truncated Gencode
   # - dataset: "gencode_baseline"
   #   pre-assembled_gtf: "/home/MinaRyten/Guillermo/Resources/GENCODE/gencode.v48.annotation.gtf"
@@ -121,6 +125,11 @@ scUTRquant_preset: default
 ## Reference genome and annotation (GENCODE GRCh38 / v48)
 ref_genome: "/home/MinaRyten/Guillermo/Resources/Genome/GRCh38.primary_assembly.genome.fa"
 ref_annotation: "/home/MinaRyten/Guillermo/Resources/GENCODE/gencode.v48.annotation.gtf"
+
+## Largest distance (bp) between a transcript end and the end of its reference
+## transcript for both to count as the same end. Further away, it is an
+## alternative 5'/3' end (50 bp, as the reference_match of pigeon/SQANTI3)
+end_tolerance: 50
 
 ## Output directories
 main_output_path: "results"

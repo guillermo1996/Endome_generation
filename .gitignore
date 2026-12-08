@@ -29,6 +29,7 @@ workflow/rules/*_ALT.smk
 *copy.*
 Endome_generation.wiki
 benchmarks
+workflow/old_reports/
 
 # ---- R / RMarkdown byproducts -------------------------------------------------
 .Rhistory

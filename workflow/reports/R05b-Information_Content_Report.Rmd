@@ -85,6 +85,12 @@ table { caption-side: bottom }
   color: #666;
 }
 
+/* Tabsets of a single tab (tabClass()): the theme only styles 2 to 7 tabs per row */
+.break1 .nav-tabs, .breakB1 .nav-tabs { display: grid; grid-template-columns: 1fr; text-align: center; }
+.break1 .nav-tabs { font-size: 14px; font-weight: bold; }
+.breakB1 .nav-tabs { font-size: 12px; }
+.break1 .nav-tabs:before, .break1 .nav-tabs:after, .breakB1 .nav-tabs:before, .breakB1 .nav-tabs:after { content: unset; }
+
 </style>')
 
 ## Adjust the DataTables columns when their tab is shown

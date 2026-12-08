@@ -4,7 +4,7 @@
 # Only the values that differ from config/config.yaml on the Workbench app.
 # It is applied on top of config/presets.yaml and config/config.yaml:
 #
-#   pixi run snakemake --profile workflow/profiles/wb --configfile config/config_wb.yaml
+#   pixi run snakemake --profile workflow/profiles/wb --configfile config/platforms/wb.yaml
 #
 # Any other key of config/config.yaml can be overridden here in the same way.
 ##########################################################
@@ -49,7 +49,7 @@ pipeline_runs:
 sc_dataset:
   # Step 06: scUTRquant sample sheet and config template
   sample_sheet: "data/Scherzer_snRNAseq/sample_sheet.csv"
-  scUTRquant_config_template: "config/scUTRquant_config_scherzer.yaml"
+  scUTRquant_config_template: "config/scUTRquant/scherzer.yaml"
 
   # Step 07: cell annotation and sample tables (TSV, built by T07a for Hardy)
   cell_annotations: "data/Hardy_snRNAseq/prepared/Hardy.cell_annotations.tsv.gz"

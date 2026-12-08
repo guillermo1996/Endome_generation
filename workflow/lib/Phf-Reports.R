@@ -213,12 +213,15 @@ endomeTable <- function(paths, filter_labels = default_filter_labels){
 
 #' Class of a tabset header, with at most max_per_row tabs per row
 #'
+#' A single tab takes the whole row ("break1" and "breakB1" are not in the theme,
+#' the reports define them in their custom styles).
+#'
 #' @param per_row Tabs of the tabset.
 #' @param max_per_row Tabs wrap to a new row above this.
 #' @param style "break" (14px, bold) or "breakB" (12px, normal).
 tabClass <- function(per_row, max_per_row = 6, style = "breakB"){
   n_cols <- ceiling(per_row / ceiling(per_row / max_per_row))
-  paste0(".tabset .", style, min(max(n_cols, 2), 7))
+  paste0(".tabset .", style, min(max(n_cols, 1), 7))
 }
 
 #' Write one tab per key

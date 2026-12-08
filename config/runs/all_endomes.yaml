@@ -1,5 +1,5 @@
 ##########################################################
-# Config to generate all possible ENDomes from Ebbert and Wood data
+# Config to generate all possible ENDomes
 
 pipeline_runs:
   - dataset: "Wood"
@@ -14,3 +14,12 @@ pipeline_runs:
   - dataset: "ENCODE_RushAD"
     group: "all"
     merge_preset: ["pb_ref"]
+  - dataset: "LongBench"
+    group: "cell_lines"
+    merge_preset: ["pb_sc_ref"]
+  - dataset: "Isomiga_gencode"
+    pre-assembled_gtf: "data/IsoMiga/isomiga_gencode.gtf"
+    orf_filter_preset: "tx_all"
+    trunc_width: ["3p": 500, "5p": [300, 500, "UTR"]]
+
+    

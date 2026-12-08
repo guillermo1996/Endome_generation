@@ -81,6 +81,9 @@ def build_endome_table(defaults: dict, inputs: list) -> pd.DataFrame:
     rows = []
     for entry in inputs:
         entry = {**defaults, **entry}
+        wrong_keys = [key for key in entry if key in wildcard_names.values()]
+        if wrong_keys:
+            raise ValueError(f"pipeline_runs uses wildcard names {wrong_keys}: use the config keys {[k for k, v in wildcard_names.items() if v in wrong_keys]}")
         if entry["pre-assembled_gtf"] or entry["pre-truncated_gtf"]:
             entry["merge_preset"] = "ext"
         if entry["pre-truncated_gtf"]:

@@ -95,7 +95,10 @@ See [Running the pipeline](https://github.com/guillermo1996/Endome_generation/wi
 ├── config/
 │   ├── config.yaml              what to run, paths and selected presets
 │   ├── presets.yaml             settings of every tool
-│   └── scUTRquant_config.yaml   template of the scUTRquant configuration (step 06)
+│   ├── scUTRquant_config.yaml   template of the scUTRquant configuration (step 06)
+│   ├── platforms/               overrides for other platforms (Verily Workbench)
+│   ├── runs/                    alternative sets of runs, applied on top of config.yaml
+│   └── scUTRquant/              scUTRquant templates of other single-cell datasets
 ├── data/                        sample sheets and inputs
 ├── schema/                      config schema and ENDome database schema (DBML)
 ├── tools/                       tool releases downloaded on the first run

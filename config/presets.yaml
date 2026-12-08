@@ -55,6 +55,7 @@ stringtie_assembly_settings:
 ###   min_fpkm/tpm    iso*: per-sample abundance filter before the merge
 ###   collapse_flags  pb*: flags for `isoseq collapse`
 ###   min_sample_cnt  iso*, pb*: samples an alternative-end or novel transcript must be found in
+###   min_cells       pb*: cells an alternative-end or novel transcript must be found in (flnc_sc samples only, 0 = no filter)
 ###   end_match_bp    max TSS/TES distance (nt) for a collapsed transcript to be the GENCODE transcript
 merge_settings:
   st_ref:
@@ -89,35 +90,14 @@ merge_settings:
     min_sample_reads: 2
     min_sample_cnt: 2
     end_match_bp: 50
-
-  # iso_ref:
-  #   use_reference: True
-  #   merge_flags: ""
-  #   min_fpkm: 1.0
-  #   min_tpm: 1.0
-  #   min_sample_cnt: 0
-  # iso_ref_lean:
-  #   use_reference: True
-  #   merge_flags: ""
-  #   min_fpkm: 0.0
-  #   min_tpm: 0.0
-  #   min_sample_cnt: 0
-  # iso:
-  #   use_reference: False
-  #   merge_flags: ""
-  #   min_fpkm: 1.0
-  #   min_tpm: 1.0
-  # iso_ref_long:
-  #   use_reference: True
-  #   merge_flags: "--tss-policy longer --tes-policy longer"
-  #   min_fpkm: 1.0
-  #   min_tpm: 1.0
-  # iso_ref_bed:
-  #   use_reference: True
-  #   merge_flags: ""
-  #   min_fpkm: 1.0
-  #   min_tpm: 1.0
-  #   use_bed_files: True
+  pb_sc_ref:
+    use_reference: True
+    collapse_flags: "--do-not-collapse-extra-5exons"
+    min_tpm: 0
+    min_sample_reads: 1
+    min_sample_cnt: 1
+    min_cells: 5
+    end_match_bp: 50
 
 ## Selected by: gffcompare_preset
 gffcompare_settings:
@@ -139,8 +119,8 @@ isopedia_settings:
     tes_wob: 50
     mono_exon_wobble: 50
     min_read: 1
+    min_samples: 2
     isoform_flags: ""
-    group_by: "tissue"
 
 ############################
 # 03. ARTIFACT REMOVAL

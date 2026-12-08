@@ -84,6 +84,12 @@ table { caption-side: bottom }
   color: #666;
 }
 
+/* Tabsets of a single tab (tabClass()): the theme only styles 2 to 7 tabs per row */
+.break1 .nav-tabs, .breakB1 .nav-tabs { display: grid; grid-template-columns: 1fr; text-align: center; }
+.break1 .nav-tabs { font-size: 14px; font-weight: bold; }
+.breakB1 .nav-tabs { font-size: 12px; }
+.break1 .nav-tabs:before, .break1 .nav-tabs:after, .breakB1 .nav-tabs:before, .breakB1 .nav-tabs:after { content: unset; }
+
 </style>')
 
 ## Adjust the DataTables columns when their tab is shown
@@ -113,11 +119,10 @@ if(!exists("snakemake")){
 
   ## Transcriptome and ENDomes to render
   repo_dir <- "~/RytenLab-Research/40-ENDome_generation"
-  res_dir <- file.path(repo_dir, "results/Wood")
-  prefix <- "Wood.control.iso_ref"
-  orf_filters <- c("pc_ref", "pc_any")
-  endomes <- c("pc_ref.w500.3p", "pc_ref.w300.5p", "pc_ref.w500.5p",
-               "pc_any.w500.3p", "pc_any.w300.5p", "pc_any.w500.5p")
+  res_dir <- file.path(repo_dir, "results/Isomiga_gencode")
+  prefix <- "Isomiga_gencode.none.ext"
+  orf_filters <- c("pc_any")
+  endomes <- c("pc_any.wUTR.5p", "pc_any.w500.3p", "pc_any.w300.5p", "pc_any.w500.5p")
 
   presets <- yaml::yaml.load(readr::read_file(file.path(repo_dir, "config/presets.yaml")))
 
@@ -129,6 +134,8 @@ if(!exists("snakemake")){
   }else if(startsWith(merge_method, "iso")){
     input_gtf <- file.path(res_dir, "02-Transcriptome_Assembly/isomatch_classify", 
                            paste0(prefix, ".fixed.gtf"))
+  }else if(merge_method == "ext"){
+    input_gtf <- file.path(repo_dir, "data/IsoMiga/isomiga_gencode.gtf")
   }else{
     stop("Set the input GTF of the ", merge_method, " merge method by hand", call. = FALSE)
   }
@@ -228,7 +235,7 @@ The report follows the order of the pipeline. Transcripts are tracked through fi
 | **02 - Assembly** | Transcripts on chromosomes 1-22, X and Y, with a defined strand |
 | **03 - Pigeon** | Transcripts kept by the pigeon artifact filter |
 | **04 - ORF filter** | Transcripts kept by each ORF filter preset |
-| **05 - ENDome** | Transcripts kept by the truncation of each ENDome. A transcript whose truncated structure is identical to another one's joins the bin of the transcript it is identical. |
+| **05 - ENDome** | Transcripts kept by the truncation of each ENDome. A transcript whose truncated structure is identical to another one's joins the bin of the transcript it is identical to. |
 
 The first three stages are shared by every ENDome of this transcriptome, so the figures draw them once. From stage 04 on, things depend on the ORF filter, so those figures have one panel per ORF filter, with one row for its 04 stage and one per ENDome (truncation site and width). These are the ENDomes covered here:
 
@@ -489,21 +496,24 @@ readGtfTranscripts <- function(path, attributes = "transcript_id"){
 #'
 #' The reference id is the transcript id without the isomatch "_altN" suffix. A
 #' transcript whose reference id is in the reference annotation is a reference
-#' transcript (with its ends or alternative ones), whatever the annotation. The
-#' end differences are signed: positive when the transcript extends beyond the
-#' reference end, negative when it is shorter.
+#' transcript (with its ends or alternative ones), whatever the annotation, unless
+#' it does not overlap its reference record (another locus under the same id),
+#' which makes it an ENST not in the reference. The end differences are signed:
+#' positive when the transcript extends beyond the reference end, negative when it
+#' is shorter.
 #'
-#' @param tx Transcripts (transcript_id, strand, start, end)
-#' @param ref Reference transcripts (transcript_id, start, end)
+#' @param tx Transcripts (transcript_id, seqname, strand, start, end)
+#' @param ref Reference transcripts (transcript_id, seqname, start, end)
 #' @param tolerance Largest difference (bp) that keeps the reference end
 classifySource <- function(tx, ref, tolerance = end_tolerance){
   tx %>%
     dplyr::mutate(ref_id = sub("_alt[0-9]+$", "", transcript_id)) %>%
     dplyr::left_join(
-      ref %>% 
-        dplyr::select(ref_id = transcript_id, ref_start = start, ref_end = end), 
+      ref %>%
+        dplyr::select(ref_id = transcript_id, ref_seqname = seqname, ref_start = start, ref_end = end),
       by = "ref_id") %>%
     dplyr::mutate(
+      ref_overlap = seqname == ref_seqname & start <= ref_end & end >= ref_start,
       diff_5end = dplyr::if_else(strand == "-", end - ref_end, ref_start - start),
       diff_3end = dplyr::if_else(strand == "-", ref_start - start, end - ref_end),
       alt_5end = abs(diff_5end) > tolerance,
@@ -511,6 +521,7 @@ classifySource <- function(tx, ref, tolerance = end_tolerance){
       source = dplyr::case_when(
         is.na(ref_start) & grepl("^ENST", ref_id) ~ "ENST not in reference",
         is.na(ref_start) ~ "Novel",
+        !ref_overlap ~ "ENST not in reference",
         alt_5end & alt_3end ~ "Alt. both ends",
         alt_5end ~ "Alt. 5' end",
         alt_3end ~ "Alt. 3' end",
@@ -651,6 +662,19 @@ mergeStagePlots <- function(top_plot, bottom_plot, rows, title = NULL, subtitle 
       theme = theme_endome(legend_pos = legend_pos, base_size = 11))
 }
 
+#' Every source of a stage heatmap in every row, so the top and bottom plots share their columns
+#'
+#' A source is shown when it has a cell anywhere in the figure. The rows without a cell of it get no
+#' rate and no label, and are drawn as empty (white) tiles.
+#'
+#' @param df Cells of the heatmap (source, stage_id, y_facet, orf_filter_label, y, rate and label)
+completeSources <- function(df){
+  df %>%
+    dplyr::mutate(source = droplevels(source)) %>%
+    tidyr::complete(source, tidyr::nesting(stage_id, y_facet, orf_filter_label, y),
+                    fill = list(label = ""))
+}
+
 #' Share of each structural category within each source, one panel per stage
 plotCategoriesBySource <- function(df, title = NULL, subtitle = NULL){
   df %>%
@@ -714,12 +738,13 @@ Every transcript gets a single label, its **source**, which describes how it rel
 
 + **Reference**: a reference transcript with its annotated ends (both within `r snakemake@params$end_tolerance` bp of the annotation).
 + **Alt. 5' end**, **Alt. 3' end** and **Alt. both ends**: a reference transcript (same intron chain) whose start, end or both differ from the annotation by more than `r snakemake@params$end_tolerance` bp. They come from `isomatch` (`ENST..._altN`) or from `StringTie` extending a reference transcript.
++ **ENST not in reference**: a transcript with an Ensembl ID (`ENST...`) that is not in the reference annotation (e.g. from another GENCODE release), or that does not overlap its record in the reference annotation.
 + **Novel**: a transcript built by the assembly merge.
 
 The source of a transcript is read from its ID and its coordinates, so the same definition applies to every assembly merge and to every stage.
 
-+ The reference ID is the transcript ID without the `_altN` suffix that `isomatch` adds to the alternative ends of a reference transcript. A transcript whose reference ID is not in the reference annotation is **Novel**.
-+ The other transcripts are compared with their record in the reference annotation. An end that differs by more than `r end_tolerance` bp from the annotation is an **alternative end**.
++ The reference ID is the transcript ID without the `_altN` suffix that `isomatch` adds to the alternative ends of a reference transcript. A transcript whose reference ID is not in the reference annotation is **ENST not in reference** if it is an Ensembl ID, and **Novel** otherwise.
++ The other transcripts are compared with their record in the reference annotation. A transcript that does not overlap its record is **ENST not in reference**. Otherwise, an end that differs by more than `r end_tolerance` bp from the annotation is an **alternative end**.
 
 The end differences are signed, positive when the transcript extends beyond the reference end. Note that `stringtie --merge -G` only extends the right coordinate of a reference transcript, so the alternative ends of the `st_*` assemblies are 3' ends on the + strand and 5' ends on the - strand, and are not evidence-based.
 
@@ -1380,7 +1405,7 @@ plotStagesBySource <- function(stage_counts, stage_totals, title = NULL, subtitl
   # Layers shared by the top and bottom plots
   bar_layers <- list(
     geom_col(width = 0.75, colour = "grey25", linewidth = 0.2,
-             position = position_stack(reverse = TRUE)),
+             position = position_stack(reverse = TRUE), show.legend = TRUE),
     scale_fill_manual(values = source_palette, limits = sources),
     scale_x_continuous(
       labels = scales::label_comma(), expand = expansion(mult = c(0, 0.25)),
@@ -1484,7 +1509,8 @@ plotRemovalRate <- function(removed_counts, stage_counts, title = NULL, subtitle
     dplyr::mutate(rate = n/n_previous) %>%
     dplyr::select(stage_id, source, rate, n) %>%
     dplyr::inner_join(rows, by = "stage_id") %>%
-    dplyr::mutate(label = sprintf("%s\n(%s)", fmtPct(rate, 0.1), fmtInt(n)))
+    dplyr::mutate(label = sprintf("%s\n(%s)", fmtPct(rate, 0.1), fmtInt(n))) %>%
+    completeSources()
 
   # Layers shared by the top and bottom plots
   tile_layers <- list(
@@ -1492,7 +1518,7 @@ plotRemovalRate <- function(removed_counts, stage_counts, title = NULL, subtitle
     geom_text(aes(label = label, colour = rate > 1),
               size = 2.8, lineheight = 0.9, show.legend = FALSE),
     viridis::scale_fill_viridis(option = "rocket", begin = 0.6, direction = -1,
-                                labels = scales::percent, limits = c(0, 1)),
+                                labels = scales::percent, limits = c(0, 1), na.value = "white"),
     scale_colour_manual(values = c(`FALSE` = "black", `TRUE` = "white")),
     scale_y_discrete(expand = 0),
     scale_x_discrete(expand = 0, drop = TRUE),
@@ -1844,7 +1870,8 @@ plotSupportRate <- function(support_counts, title = NULL, subtitle = NULL){
   df <- support_counts %>%
     dplyr::filter(n > 0) %>%
     dplyr::inner_join(rows, by = "stage_id") %>%
-    dplyr::mutate(label = sprintf("%s\n(%s)", fmtPct(rate, 0.1), fmtInt(n_detected)))
+    dplyr::mutate(label = sprintf("%s\n(%s)", fmtPct(rate, 0.1), fmtInt(n_detected))) %>%
+    completeSources()
 
   # Layers shared by the top and bottom plots
   tile_layers <- list(
@@ -1853,7 +1880,7 @@ plotSupportRate <- function(support_counts, title = NULL, subtitle = NULL){
               size = 2.8, lineheight = 0.9, show.legend = FALSE),
     viridis::scale_fill_viridis(
       option = "mako", begin = 0.2, end = 1, direction = 1,
-      labels = scales::percent, limits = c(0, 1)),
+      labels = scales::percent, limits = c(0, 1), na.value = "white"),
     scale_colour_manual(values = c(`FALSE` = "black", `TRUE` = "white")),
     scale_y_discrete(expand = 0),
     scale_x_discrete(expand = 0, drop = TRUE),
@@ -2344,7 +2371,7 @@ plotOverlapDistribution <- function(bins, title = NULL, subtitle = NULL){
          y = "Windows (share of all windows)",
          fill = "Overlap with", title = title, subtitle = subtitle) +
     theme_endome(legend_pos = "right", base_size = 11) +
-    theme(panel.spacing.x = unit(1.5, "lines"))
+    theme(panel.spacing.x = unit(1.7, "lines"))
 }
 ```
 
